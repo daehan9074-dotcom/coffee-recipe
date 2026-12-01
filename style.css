@@ -232,3 +232,19 @@ body.guest { padding-bottom: env(safe-area-inset-bottom); }
 .tips summary { cursor: pointer; }
 .note-timer #nt-clock { font-size: 17px; }
 #tabs a { font-size: 10.5px; }
+
+/* 비교 시음 */
+.cmp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.cmp-grid .two { grid-template-columns: 1fr; gap: 0; }
+.cmp-side { position: relative; padding-top: 26px; margin-bottom: 0; }
+.cmp-side.on { border-color: var(--brand); }
+.cmp-tag { position: absolute; top: 6px; left: 12px; font-weight: 800; color: var(--brand); }
+.cmp-side .f { font-size: 13px; }
+.vote-row { padding: 8px 0; border-bottom: 1px dashed var(--line); }
+.vote-row:last-child { border-bottom: 0; }
+.vote-label { font-size: 14px; margin-bottom: 6px; }
+.seg.vote button { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vote-res { padding: 5px 0; }
+.like-badge { margin-top: 8px; font-weight: 700; color: var(--good); }
+.cmp-line { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin-top: 6px; }
+.cmp-line > .muted { width: 44px; flex: none; }

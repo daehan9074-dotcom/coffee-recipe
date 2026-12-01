@@ -248,3 +248,26 @@ body.guest { padding-bottom: env(safe-area-inset-bottom); }
 .like-badge { margin-top: 8px; font-weight: 700; color: var(--good); }
 .cmp-line { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin-top: 6px; }
 .cmp-line > .muted { width: 44px; flex: none; }
+
+/* 로딩: 돌아가는 커피 원두 */
+:root { --bean: #6b4226; --bean-line: #2e1c10; }
+@media (prefers-color-scheme: dark) { :root { --bean: #a86f43; --bean-line: #2a1a0f; } .bean-shadow { background: rgba(255, 255, 255, .1); } }
+.bean-body { fill: var(--bean); }
+.bean-gloss { fill: #fff; opacity: .14; }
+.bean-line { fill: none; stroke: var(--bean-line); stroke-width: 3.5; stroke-linecap: round; }
+.bean-loader { display: flex; flex-direction: column; align-items: center; padding: 56px 0 32px; color: var(--muted); }
+.bean-hop { animation: bean-hop 1.2s ease-in-out infinite; }
+.bean-loader .bean { width: 60px; height: 60px; display: block; animation: bean-spin 1.2s linear infinite; }
+.bean-shadow { width: 38px; height: 7px; margin-top: 6px; border-radius: 50%; background: rgba(0, 0, 0, .16); animation: bean-shadow 1.2s ease-in-out infinite; }
+.bean-text { margin-top: 14px; font-size: 14px; }
+.bean-text:not(:empty)::after { content: ''; display: inline-block; width: 1.2em; text-align: left; animation: bean-dots 1.2s steps(4) infinite; }
+@keyframes bean-spin { to { transform: rotate(360deg); } }
+@keyframes bean-hop { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-10px); } }
+@keyframes bean-shadow { 0%, 100% { transform: scaleX(1); opacity: 1; } 50% { transform: scaleX(.7); opacity: .55; } }
+@keyframes bean-dots { 0% { content: ''; } 25% { content: '.'; } 50% { content: '..'; } 75% { content: '...'; } }
+#loading { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--bg) 88%, transparent); }
+#loading[hidden] { display: none; }
+.btn-bean { display: inline-block; width: 18px; height: 18px; vertical-align: -3px; margin-right: 6px; }
+.btn-bean .bean { width: 100%; height: 100%; animation: bean-spin .9s linear infinite; }
+.btn-primary .btn-bean { --bean: #e8c9a6; --bean-line: #6b4226; }
+@media (prefers-reduced-motion: reduce) { .bean-hop, .bean-loader .bean, .bean-shadow, .btn-bean .bean { animation-duration: 3s; } }

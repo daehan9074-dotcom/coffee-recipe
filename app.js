@@ -2,7 +2,7 @@
 // 내 커피 레시피 — 코만단테 기준 핸드드립 레시피 관리
 // 표준 레시피(로스팅별) → 원두별 맞춤 레시피 → 추출 타이머 → 맛 평가 → 자동 보정 제안
 
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.1.1';
 const STORE_KEY = 'coffee-recipe-v1';
 const SYNC_KEY = 'coffee-recipe-sync2';  // 동기화 상태 (서버로 보내지 않음)
 const AUTH_KEY = 'coffee-recipe-auth';   // 로그인 정보 { token, loginId, nickname }
@@ -412,6 +412,13 @@ function tunePanelHtml(t, res, cur) {
     </details>
     <div class="hint${sameRecipe(t.edit, cur) ? '' : ' good'}">${sameRecipe(t.edit, cur) ? '바뀌는 값이 없어요.' : `다음 레시피: ${esc(diffText(cur, t.edit))}`}</div>`;
 }
+
+// ───────── 로딩: 돌아가는 커피 원두 ─────────
+const BEAN_SVG = '<svg class="bean" viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(-28 32 32)"><ellipse cx="32" cy="32" rx="19" ry="26" class="bean-body"/><ellipse cx="25" cy="21" rx="6" ry="10" class="bean-gloss"/><path d="M33 7c-9 9-1 17-1 25s-8 16 1 25" class="bean-line"/></g></svg>';
+const loaderHtml = text => `<div class="bean-loader" role="status"><div class="bean-hop">${BEAN_SVG}</div><div class="bean-shadow"></div><div class="bean-text">${esc(text)}</div></div>`;
+// 화면 전체를 덮는 로딩 (로그인 직후 서버에서 내 기록을 받을 때)
+function showLoading(text) { const el = $('#loading'); el.querySelector('.bean-text').textContent = text; el.hidden = false; }
+function hideLoading() { $('#loading').hidden = true; }
 
 // ───────── 알림·진동·화면 유지 ─────────
 
@@ -1399,7 +1406,7 @@ function viewLogin() {
       <input class="f" type="password" data-login="password2" value="${esc(f.password2)}" autocomplete="new-password">
       <label class="f">닉네임 <span class="muted">(공유 페이지에 보이는 이름)</span></label>
       <input class="f" data-login="nickname" value="${esc(f.nickname)}" maxlength="12" placeholder="예: 핸드드립초보">` : ''}
-      <div class="btns"><button class="btn-primary" data-act="login-do" ${f.busy ? 'disabled' : ''}>${f.busy ? '잠시만요…' : su ? '가입하고 시작' : '로그인'}</button></div>
+      <div class="btns"><button class="btn-primary" data-act="login-do" ${f.busy ? 'disabled' : ''}>${f.busy ? `<span class="btn-bean">${BEAN_SVG}</span>${su ? '가입하는 중' : '로그인 중'}` : su ? '가입하고 시작' : '로그인'}</button></div>
       ${hasData ? `<div class="hint">이 기기에 있던 원두 ${state.beans.length}개·기록 ${state.brews.length}개는 로그인한 계정으로 합쳐져요.</div>` : ''}
       <div class="muted small" style="text-align:center;margin-top:14px">로그인하면 원두·레시피·기록이 서버에 저장돼 폰 앱과 웹에서 같이 쓸 수 있어요.</div>
     </div>`;
@@ -1419,9 +1426,11 @@ async function doLogin() {
     const r = await Api.call(su ? 'signup' : 'login', { loginId: f.loginId.trim(), password: f.password, nickname: f.nickname.trim() });
     auth = { token: r.token, ...r.user }; saveAuth();
     syncInfo = {}; saveSyncInfo();
-    view = {}; toast(`${r.user.nickname}님 반가워요`);
-    go('/', true); render();
-    runSync();
+    view = {};
+    const empty = !state.beans.length && !state.brews.length && !(state.notes || []).length;
+    if (empty) { showLoading('내 원두·기록을 불러오는 중'); go('/', true); render(); await runSync(); hideLoading(); }
+    else { go('/', true); render(); runSync(); }
+    toast(`${r.user.nickname}님 반가워요`);
   } catch (e) {
     f.busy = false; rerender(); toast(String(e.message || e).slice(0, 90));
   }
@@ -1453,13 +1462,13 @@ function sharedBeanStats(brews) {
   return { count: brews.length, avg: rated.length ? r1(rated.reduce((a, x) => a + x.rating, 0) / rated.length) : null };
 }
 function viewShare() {
-  if (!sharedCache) { loadShared(); return `<h1>🌍 공유</h1><div class="empty">불러오는 중…</div>`; }
+  if (!sharedCache) { loadShared(); return `<h1>🌍 공유</h1>${loaderHtml('공유된 원두를 불러오는 중')}`; }
   const kind = view.shareKind || 'bean', who = view.shareWho || 'all';
   const items = sharedCache.items.filter(x => x.kind === kind && (who === 'all' || (who === 'mine') === x.mine));
   const q = (view.shareQ || '').trim().toLowerCase();
   const list = q ? items.filter(x => JSON.stringify(x.data.bean || x.data.note || {}).toLowerCase().includes(q) || x.nickname.toLowerCase().includes(q)) : items;
   return `
-    <h1><span class="grow">🌍 공유</span><button class="btn-sm" data-act="share-reload">${sharedBusy ? '…' : '새로고침'}</button></h1>
+    <h1><span class="grow">🌍 공유</span><button class="btn-sm" data-act="share-reload">${sharedBusy ? `<span class="btn-bean">${BEAN_SVG}</span>` : '새로고침'}</button></h1>
     <div class="seg">
       <button data-act="share-kind" data-v="bean" class="${kind === 'bean' ? 'on' : ''}">🫘 원두 레시피</button>
       <button data-act="share-kind" data-v="note" class="${kind === 'note' ? 'on' : ''}">📓 컵노트</button>
@@ -1501,7 +1510,7 @@ function sharedNoteCard(x) {
   </div>`;
 }
 function viewShared(kind, owner, id) {
-  if (!sharedCache) { loadShared(); return `<div class="empty">불러오는 중…</div>`; }
+  if (!sharedCache) { loadShared(); return loaderHtml('불러오는 중'); }
   const x = sharedItem(kind, owner, id);
   if (!x) return `<h1><a href="#/share" class="btn-ghost">‹</a>공유</h1><div class="empty">공유가 내려갔거나 찾을 수 없어요.</div>`;
   if (kind === 'note') return viewSharedNote(x);

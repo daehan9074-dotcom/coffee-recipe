@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="theme-color" content="#3b2618">
+  <title>내 커피 레시피</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="app"></main>
+  <nav id="tabs">
+    <a href="#/" data-tab="home"><span class="ico">☕</span>추출</a>
+    <a href="#/beans" data-tab="beans"><span class="ico">🫘</span>원두</a>
+    <a href="#/notes" data-tab="notes"><span class="ico">📓</span>컵노트</a>
+    <a href="#/log" data-tab="log"><span class="ico">📝</span>기록</a>
+    <a href="#/share" data-tab="share"><span class="ico">🌍</span>공유</a>
+    <a href="#/settings" data-tab="settings"><span class="ico">⚙️</span>설정</a>
+  </nav>
+  <div id="toast"></div>
+  <script src="config.js"></script>
+  <script src="sync.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

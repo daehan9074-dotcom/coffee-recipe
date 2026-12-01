@@ -1,0 +1,2049 @@
+'use strict';
+// 내 커피 레시피 — 코만단테 기준 핸드드립 레시피 관리
+// 표준 레시피(로스팅별) → 원두별 맞춤 레시피 → 추출 타이머 → 맛 평가 → 자동 보정 제안
+
+const APP_VERSION = '2.0.0';
+const STORE_KEY = 'coffee-recipe-v1';
+const SYNC_KEY = 'coffee-recipe-sync2';  // 동기화 상태 (서버로 보내지 않음)
+const AUTH_KEY = 'coffee-recipe-auth';   // 로그인 정보 { token, loginId, nickname }
+
+// ───────── 기본 데이터 ─────────
+
+// 분쇄도는 내부적으로 '코만단테 C40 클릭' 단위로 저장하고, 그라인더별로 환산해 표시한다.
+// (배포 시 다른 그라인더는 여기에 µm/클릭 값만 추가하면 된다)
+const GRINDERS = {
+  c40:     { name: '코만단테 C40 MK4', micron: 30 },
+  redclix: { name: '코만단테 C40 + Red Clix', micron: 15 },
+};
+
+const ROASTS = ['light', 'mlight', 'medium', 'mdark', 'dark'];
+const ROAST_LABEL = { light: '라이트', mlight: '미디엄라이트', medium: '미디엄', mdark: '미디엄다크', dark: '다크' };
+const STD_ROASTS = ['light', 'medium', 'dark'];
+
+// 표준 레시피 (범위값). 미디엄라이트·미디엄다크는 양옆 평균으로 계산.
+// 추천(v2): SCA 골든컵(55g/L ≈ 1:18, 93±3°C)과 로스팅별 일반 권장(라이트 1:16~17·미디엄 1:15~16·다크 1:14~15,
+//   온도 라이트↑ 다크↓), 코만단테 V60 권장 20~28클릭을 기준으로 정리. 뜸 물은 원두의 2~2.7배.
+const STANDARD_PRESETS = {
+  recommended: {
+    label: '추천 표준',
+    light:  { dose: 15, ratioMin: 16, ratioMax: 17, clicksMin: 22, clicksMax: 24, tempMin: 94, tempMax: 97, bloomWater: 40, bloomTime: 45, pours: 3, timeMin: 165, timeMax: 210, taste: '산미, 향 선명' },
+    medium: { dose: 15, ratioMin: 15, ratioMax: 16, clicksMin: 24, clicksMax: 26, tempMin: 91, tempMax: 94, bloomWater: 35, bloomTime: 40, pours: 3, timeMin: 150, timeMax: 190, taste: '균형, 단맛' },
+    dark:   { dose: 15, ratioMin: 14, ratioMax: 15, clicksMin: 26, clicksMax: 28, tempMin: 86, tempMax: 90, bloomWater: 30, bloomTime: 30, pours: 2, timeMin: 130, timeMax: 160, taste: '묵직함, 단쓴맛' },
+  },
+  // 처음 쓰던 표 (전체적으로 진한 편)
+  strong: {
+    label: '처음 표(진하게)',
+    light:  { dose: 15, ratioMin: 15, ratioMax: 16, clicksMin: 22, clicksMax: 24, tempMin: 93, tempMax: 96, bloomWater: 30, bloomTime: 40, pours: 3, timeMin: 160, timeMax: 210, taste: '산미, 향 선명' },
+    medium: { dose: 15, ratioMin: 14, ratioMax: 15, clicksMin: 24, clicksMax: 26, tempMin: 90, tempMax: 93, bloomWater: 30, bloomTime: 35, pours: 3, timeMin: 150, timeMax: 180, taste: '균형, 단맛' },
+    dark:   { dose: 15, ratioMin: 12, ratioMax: 13, clicksMin: 26, clicksMax: 28, tempMin: 85, tempMax: 88, bloomWater: 30, bloomTime: 30, pours: 2, timeMin: 120, timeMax: 150, taste: '묵직함, 쓴맛' },
+  },
+};
+const presetStd = k => { const { label, ...std } = STANDARD_PRESETS[k]; return structuredClone(std); };
+const DEFAULT_STANDARD = presetStd('recommended');
+const STD_VERSION = 2;
+
+// 가공방식별 시작점 보정 (원두 등록 시 1회 적용)
+const PROCESS = {
+  washed:    { label: '워시드',         temp: 0,  clicks: 0, note: '' },
+  natural:   { label: '내추럴',         temp: -1, clicks: 0, note: '과일향·단맛이 쉽게 나와 온도 1°C 낮춤' },
+  honey:     { label: '허니',           temp: -1, clicks: 0, note: '단맛이 쉽게 나와 온도 1°C 낮춤' },
+  anaerobic: { label: '무산소·특수발효', temp: -2, clicks: 1, note: '발효향이 과하게 나오지 않게 온도 2°C 낮추고 1클릭 굵게' },
+  decaf:     { label: '디카페인',       temp: -3, clicks: 1, note: '추출이 빠르고 미분이 많아 온도 3°C 낮추고 1클릭 굵게' },
+  etc:       { label: '기타',           temp: 0,  clicks: 0, note: '' },
+};
+
+// 레시피 편집 항목
+const FIELDS = [
+  { k: 'dose',       label: '원두',       unit: 'g',   step: 0.5, min: 5,  max: 40 },
+  { k: 'water',      label: '물',         unit: 'g',   step: 5,   min: 50, max: 700, virtual: true },
+  { k: 'ratio',      label: '비율',       unit: '',    step: 0.5, min: 8,  max: 20, sub: '원두 1 : 물' },
+  { k: 'clicks',     label: '분쇄',       unit: '클릭', step: 'grind', min: 5, max: 45 },
+  { k: 'temp',       label: '물 온도',    unit: '°C',  step: 1,   min: 75, max: 100 },
+  { k: 'bloomWater', label: '뜸 물',      unit: 'g',   step: 5,   min: 10, max: 100 },
+  { k: 'bloomTime',  label: '뜸 시간',    unit: '초',  step: 5,   min: 10, max: 90 },
+  { k: 'pours',      label: '뜸 후 붓기', unit: '회',  step: 1,   min: 1,  max: 5 },
+  { k: 'timeMin',    label: '목표 시간',  unit: '',    step: 10,  min: 60, max: 420, time: true, sub: '최소' },
+  { k: 'timeMax',    label: '목표 시간',  unit: '',    step: 10,  min: 60, max: 480, time: true, sub: '최대' },
+];
+const FIELD = Object.fromEntries(FIELDS.map(f => [f.k, f]));
+
+// ───────── 유틸 ─────────
+
+const $ = sel => document.querySelector(sel);
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const r1 = n => Math.round(n * 10) / 10;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const fmtTime = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+const water = r => Math.round(r.dose * r.ratio);
+// 아이스: 얼음을 가득 채운 잔 위로 추출. 실제 시음(미디엄 15g·물 233g + 얼음 가득 = 농도 적당) 기준으로 물은 핫과 같게 시작하고,
+// 맛 평가로 바꾸면 원두의 iceRecipe 에 따로 저장한다. 없으면 핫 레시피를 따라간다.
+const beanRecipe = (b, serve) => (serve === 'ice' && b.iceRecipe) || b.recipe;
+function setBeanRecipe(b, serve, rec) {
+  if (serve !== 'ice') { b.recipe = rec; return; }
+  if (sameRecipe(rec, b.recipe)) delete b.iceRecipe; else b.iceRecipe = rec;
+}
+// 레시피를 바꾸고, 이력에 바뀌기 전·후 레시피 전체를 함께 남긴다 (나중에 그 시점으로 되돌리기용)
+function changeRecipe(b, serve, rec, text, extra = {}) {
+  const prev = { ...beanRecipe(b, serve) };
+  setBeanRecipe(b, serve, { ...rec });
+  b.history.unshift({ at: Date.now(), text, serve, prev, recipe: { ...beanRecipe(b, serve) }, ...extra });
+}
+// 완성량 추정: 원두가 머금는 물(원두의 약 2배)을 뺀 커피 + 그 커피를 식히며 녹는 얼음(커피의 약 0.7배, 열량 계산값)
+const iceFinal = r => Math.round((water(r) - 2 * r.dose) * 1.7 / 10) * 10;
+const iceText = r => `물 ${water(r)}g + 얼음 가득 · 완성 약 ${iceFinal(r)}g(추정)`;
+const localDate = (d = new Date()) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+const fmtDate = ts => { const d = new Date(ts); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+function daysSince(dateStr) {
+  if (!dateStr) return null;
+  return Math.floor((Date.now() - new Date(dateStr + 'T00:00:00').getTime()) / 86400000);
+}
+function parseTime(str) {
+  str = String(str).trim();
+  if (str.includes(':')) { const [m, s] = str.split(':'); return (+m || 0) * 60 + (+s || 0); }
+  return +str || 0;
+}
+
+const grinder = () => GRINDERS[state.settings.grinderId] || GRINDERS.c40;
+const grindStep = () => grinder().micron / 30;            // C40 클릭 단위 1스텝
+const clicksDisp = c => { const v = c * 30 / grinder().micron; return Number.isInteger(v) ? v : r1(v); };
+const clicksFromDisp = v => v * grinder().micron / 30;
+// µm 환산: 기본 C40 1클릭 ≈ 30µm, 사진 분석 등으로 측정한 값(settings.calib)이 있으면 그 비율로 보정
+// (같은 그라인더도 0점·마모에 따라 같은 클릭이 다른 분쇄도가 됨)
+function umPerClick() {
+  const c = state.settings.calib;
+  return c && c.clicks > 0 && c.micron > 0 ? c.micron / c.clicks : 30;
+}
+const clicksToUm = c => Math.round(c * umPerClick() / 10) * 10;
+const umToClicks = um => { const s = grindStep(); return Math.round(um / umPerClick() / s) * s; };
+const roastLabel = b => ROAST_LABEL[b.roast] + (b.roastKnown === false ? '(추정)' : '');
+
+function fmtVal(k, v, rec) {
+  const f = FIELD[k];
+  if (k === 'clicks') return `${clicksDisp(v)}클릭`;
+  if (k === 'ratio') return `1:${v}`;
+  if (k === 'water') return `${water(rec)}g`;
+  if (f && f.time) return fmtTime(v);
+  return `${v}${f ? f.unit : ''}`;
+}
+function summary(r) {
+  return `${r.dose}g · ${water(r)}g (1:${r.ratio}) · ${clicksDisp(r.clicks)}클릭 · ${r.temp}°C · ${fmtTime(r.timeMin)}~${fmtTime(r.timeMax)}`;
+}
+function diffText(a, b) {
+  const parts = [];
+  for (const f of FIELDS) {
+    if (f.virtual || a[f.k] === b[f.k]) continue;
+    const lbl = f.sub && f.time ? `${f.label}(${f.sub})` : f.label;
+    parts.push(`${lbl} ${fmtVal(f.k, a[f.k], a)}→${fmtVal(f.k, b[f.k], b)}`);
+  }
+  if (water(a) !== water(b) && a.ratio === b.ratio) parts.push(`물 ${water(a)}g→${water(b)}g`);
+  return parts.join(', ');
+}
+const sameRecipe = (a, b) => FIELDS.every(f => f.virtual || a[f.k] === b[f.k]);
+
+// ───────── 상태 ─────────
+
+let state = load();
+
+function defaultState() {
+  return { version: 1, stdVersion: STD_VERSION, settings: { grinderId: 'c40' }, standard: structuredClone(DEFAULT_STANDARD), beans: [], brews: [], notes: [], deleted: {} };
+}
+// 표준을 손대지 않고 옛 기본값 그대로 쓰던 경우에만 새 추천 표준으로 올림 (직접 고친 표준은 유지)
+function upgradeStandard(s) {
+  if ((s.stdVersion || 1) >= STD_VERSION) return s;
+  const same = JSON.stringify(STD_ROASTS.map(r => s.standard?.[r])) === JSON.stringify(STD_ROASTS.map(r => STANDARD_PRESETS.strong[r]));
+  return { ...s, stdVersion: STD_VERSION, standard: same ? presetStd('recommended') : s.standard, stdUpgraded: same };
+}
+function load() {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (raw) {
+      const s = upgradeStandard(JSON.parse(raw)), d = defaultState();
+      return { ...d, ...s, settings: { ...d.settings, ...s.settings }, standard: { ...d.standard, ...s.standard } };
+    }
+  } catch (e) { console.error(e); }
+  return defaultState();
+}
+function save(touch = true) {
+  if (touch) { state.updatedAt = Date.now(); stampChanges(); }
+  localStorage.setItem(STORE_KEY, JSON.stringify(state));
+  if (touch) scheduleSync();
+}
+
+// ───────── 변경 표시 (폰·웹 동시 사용 대비) ─────────
+// 저장할 때마다 직전 저장본과 비교해 바뀐 원두·기록·노트에 mt(수정 시각)를, 지운 것은 deleted 에 시각을 남긴다.
+// 동기화 때 같은 항목은 mt 가 늦은 쪽을 고르므로, 다른 기기에서 고친 다른 항목을 덮어쓰지 않는다.
+const KINDS = ['beans', 'brews', 'notes'];
+let snap = new Map(), cfgSnap = '';
+const itemJson = x => { const { mt, ...rest } = x; return JSON.stringify(rest); };
+const cfgJson = s => JSON.stringify([s.settings, s.standard, s.stdVersion]);
+function resetSnap() {
+  snap = new Map();
+  for (const k of KINDS) for (const x of state[k] || []) snap.set(`${k}:${x.id}`, itemJson(x));
+  cfgSnap = cfgJson(state);
+}
+function stampChanges() {
+  const now = Date.now(), seen = new Set();
+  state.deleted = state.deleted || {};
+  for (const k of KINDS) {
+    state[k] = state[k] || [];
+    for (const x of state[k]) {
+      const key = `${k}:${x.id}`, j = itemJson(x);
+      seen.add(key);
+      if (snap.get(key) !== j) { x.mt = now; snap.set(key, j); }
+    }
+  }
+  for (const key of [...snap.keys()]) if (!seen.has(key)) { state.deleted[key] = now; snap.delete(key); }
+  const c = cfgJson(state);
+  if (c !== cfgSnap) { state.cfgAt = now; cfgSnap = c; }
+}
+resetSnap();
+
+function stdFor(roast) {
+  const s = state.standard;
+  if (s[roast]) return s[roast];
+  const [a, b] = roast === 'mlight' ? ['light', 'medium'] : ['medium', 'dark'];
+  const out = {};
+  for (const k of Object.keys(s[a])) out[k] = typeof s[a][k] === 'number' ? (s[a][k] + s[b][k]) / 2 : s[a][k];
+  out.taste = roast === 'mlight' ? '산미와 단맛' : '단맛, 바디감';
+  return out;
+}
+// 표준(범위) → 단일 목표 레시피 (범위의 가운데)
+function recipeFromStd(roast, process = 'washed') {
+  const s = stdFor(roast), p = PROCESS[process] || PROCESS.washed;
+  return {
+    dose: s.dose,
+    ratio: Math.round((s.ratioMin + s.ratioMax)) / 2,
+    clicks: Math.round((s.clicksMin + s.clicksMax) / 2) + p.clicks,
+    temp: Math.round((s.tempMin + s.tempMax) / 2) + p.temp,
+    bloomWater: Math.round(s.bloomWater / 5) * 5,
+    bloomTime: Math.round(s.bloomTime / 5) * 5,
+    pours: Math.round(s.pours),
+    timeMin: Math.round(s.timeMin / 10) * 10,
+    timeMax: Math.round(s.timeMax / 10) * 10,
+  };
+}
+
+const beanById = id => state.beans.find(b => b.id === id);
+function beanStats(id) {
+  const list = state.brews.filter(x => x.beanId === id);
+  const rated = list.filter(x => x.rating);
+  return {
+    count: list.length,
+    avg: rated.length ? r1(rated.reduce((a, x) => a + x.rating, 0) / rated.length) : null,
+    last: list.length ? Math.max(...list.map(x => x.at)) : 0,
+  };
+}
+
+// 로스팅 경과일 안내
+function ageHint(bean) {
+  const d = daysSince(bean.roastDate);
+  if (d == null) return '';
+  if (d < 0) return '';
+  if (d <= 3) return `로스팅 ${d}일차 — 가스가 많아 뜸이 부풀어요. 뜸 시간 +10초, 가능하면 며칠 더 숙성하세요.`;
+  if (d <= 21) return `로스팅 ${d}일차 — 맛이 가장 좋은 시기예요.`;
+  if (d <= 35) return `로스팅 ${d}일차 — 향이 약해지기 시작해요. 1클릭 곱게, 온도 +1°C를 고려하세요.`;
+  return `로스팅 ${d}일차 — 오래된 원두예요. 1~2클릭 곱게, 온도 +1~2°C로 추출을 높여 보세요.`;
+}
+
+// 붓기 일정 생성: 뜸 → n회 균등 분할 → 드로다운
+function buildSteps(r) {
+  const W = water(r), n = Math.max(1, r.pours | 0);
+  const target = Math.round((r.timeMin + r.timeMax) / 2);
+  const gap = clamp(Math.round((target - r.bloomTime - 50) / n / 5) * 5, 15, 45);
+  const steps = [{ at: 0, to: r.bloomWater, title: '뜸 들이기', desc: `${r.bloomWater}g 붓고 ${r.bloomTime}초 기다리기` }];
+  const rest = W - r.bloomWater;
+  for (let i = 1; i <= n; i++) {
+    const to = i === n ? W : Math.round(r.bloomWater + rest * i / n);
+    steps.push({ at: r.bloomTime + (i - 1) * gap, to, title: `${i + 1}차 붓기`, desc: `누적 ${to}g까지 가운데부터 원을 그리며` });
+  }
+  const lastAt = steps[steps.length - 1].at;
+  steps.push({ at: lastAt + Math.max(15, Math.round(gap * 0.6)), to: W, title: '드로다운', desc: `물이 다 빠지면 완료 (목표 ${fmtTime(r.timeMin)}~${fmtTime(r.timeMax)})`, final: true });
+  return steps;
+}
+
+// 맛 평가 → 보정 제안
+// balance: -2(많이 시다)~+2(많이 쓰다), strength: -2(많이 연하다)~+2(많이 진하다)
+function suggest(r, fb) {
+  const out = [];
+  const t = fb.time, long = t && t > r.timeMax + 15, short = t && t < r.timeMin - 15;
+  const b = fb.balance, s = fb.strength;
+  if (b < 0) {
+    if (long) out.push({ k: 'temp', d: b <= -2 ? 2 : 1, on: true, why: '신맛이 나는데 추출 시간은 이미 길어요 → 분쇄 대신 물 온도를 올립니다' });
+    else {
+      out.push({ k: 'clicks', d: b, on: true, why: '신맛·밍밍한 끝맛(과소추출) → 더 곱게 갈아 추출을 높입니다' });
+      if (b <= -2) out.push({ k: 'temp', d: 1, on: false, why: '신맛이 강하면 온도도 1°C 올려 보세요' });
+    }
+  } else if (b > 0) {
+    if (short) out.push({ k: 'temp', d: b >= 2 ? -2 : -1, on: true, why: '쓴맛이 나는데 추출은 빨라요 → 분쇄 대신 물 온도를 낮춥니다' });
+    else {
+      out.push({ k: 'clicks', d: b, on: true, why: '쓴맛·떫음(과다추출) → 더 굵게 갈아 추출을 낮춥니다' });
+      if (b >= 2) out.push({ k: 'temp', d: -1, on: false, why: '쓴맛이 강하면 온도도 1°C 낮춰 보세요' });
+    }
+  } else {
+    if (long) out.push({ k: 'clicks', d: 1, on: false, why: '맛은 괜찮지만 목표보다 느려요. 시간을 맞추려면 1클릭 굵게' });
+    if (short) out.push({ k: 'clicks', d: -1, on: false, why: '맛은 괜찮지만 목표보다 빨라요. 시간을 맞추려면 1클릭 곱게' });
+  }
+  if (s < 0) out.push({ k: 'ratio', d: 0.5 * s, on: true, why: '연하다 → 물을 줄여 더 진하게' });
+  if (s > 0) out.push({ k: 'ratio', d: 0.5 * s, on: true, why: '진하다 → 물을 늘려 더 연하게' });
+  return out;
+}
+function applyDelta(rec, k, d) {
+  const f = FIELD[k];
+  rec[k] = r1(clamp(rec[k] + d, f.min, f.max));
+}
+
+// ───────── 맛 체크리스트 → 레시피 조정 추천 ─────────
+// ex: under(덜 추출) / over(과하게 추출) / weak(묽음) / strong(진함) / aroma(향)
+const FLAWS = [
+  { k: 'sour',       label: '날카로운 신맛',  sub: '침이 고이고 혀끝이 찌릿함',   ex: 'under', w: 1 },
+  { k: 'salty',      label: '짠맛',          sub: '짭짤하고 끝맛이 비어 있음',    ex: 'under', w: 2 },
+  { k: 'nosweet',    label: '단맛 부족',      sub: '맛이 얇고 단맛이 안 느껴짐',   ex: 'under', w: 1 },
+  { k: 'flat',       label: '밍밍한 맛',      sub: '물 탄 듯 묽고 끝맛이 짧음',    ex: 'weak' },
+  { k: 'noaroma',    label: '향이 약함',      sub: '향미 노트가 잘 안 느껴짐',     ex: 'aroma' },
+  { k: 'bitter',     label: '쓴 맛',          sub: '탄 듯한 쓴맛이 남음',          ex: 'over', w: 1 },
+  { k: 'astringent', label: '떫은 맛',        sub: '입안이 마르고 조이는 느낌',     ex: 'over', w: 1 },
+  { k: 'muddy',      label: '텁텁한 맛',      sub: '탁하고 뒷맛이 무겁게 깔림',     ex: 'over', w: 1 },
+  { k: 'strong',     label: '너무 진함',      sub: '무겁고 부담스러운 농도',       ex: 'strong' },
+];
+const FLAW = Object.fromEntries(FLAWS.map(f => [f.k, f]));
+const flawText = ks => ks.map(k => FLAW[k]?.label).filter(Boolean).join(', ');
+const TUNE_CAP = { clicks: 2, temp: 2, ratio: 1, bloomWater: 10, bloomTime: 10, pours: 1 };
+
+// flaws: 고른 항목 키 배열, time: 실제 추출 시간(초, 없으면 0)
+// 반환: { sugs: [{k, d, on, why}], tips: [문장] } — 같은 항목은 하나로 합침
+function tuneSuggest(r, flaws, time) {
+  const has = k => flaws.includes(k);
+  const names = ex => FLAWS.filter(f => f.ex === ex && has(f.k)).map(f => f.label);
+  const under = FLAWS.reduce((a, f) => a + (f.ex === 'under' && has(f.k) ? f.w : 0), 0);
+  const over = FLAWS.reduce((a, f) => a + (f.ex === 'over' && has(f.k) ? f.w : 0), 0);
+  const long = time && time > r.timeMax + 15, short = time && time < r.timeMin - 15;
+  const map = new Map(), tips = [];
+  const add = (k, d, on, why) => {
+    const x = map.get(k);
+    if (!x) { map.set(k, { k, d, on, why: [why] }); return; }
+    x.d += d; x.on = x.on || on; x.why.push(why);
+  };
+
+  if (under && over) {
+    // 신맛 계열과 쓴맛 계열이 함께 → 분쇄는 그대로, 고르게 적시는 쪽으로
+    add('bloomWater', 5, true, `${[...names('under'), ...names('over')].join('·')}이 함께 나요 → 고르게 추출되지 않은 신호(물길이 생김). 분쇄는 그대로 두고 뜸 물을 늘려 가루 전체를 먼저 적십니다`);
+    add('bloomTime', 5, false, '뜸을 조금 더 길게 두면 가스가 빠져 물이 고르게 스며들어요');
+    tips.push('붓기: 가운데부터 작은 원으로 일정하게, 드리퍼 벽에 직접 붓지 않기. 마지막에 드리퍼를 살짝 돌려 바닥을 평평하게.');
+  } else if (under) {
+    const why = `${names('under').join('·')} = 덜 추출된 맛`;
+    if (long) add('temp', Math.min(2, under), true, `${why}인데 추출 시간은 이미 길어요 → 분쇄 대신 물 온도를 올립니다`);
+    else {
+      add('clicks', -Math.min(2, under), true, `${why} → 더 곱게 갈아 성분을 더 끌어냅니다`);
+      add('temp', 1, under >= 2, '온도도 1°C 올리면 단맛이 더 잘 나와요');
+    }
+  } else if (over) {
+    const why = `${names('over').join('·')} = 과하게 추출된 맛`;
+    if (short) add('temp', -Math.min(2, over), true, `${why}인데 추출은 빨라요 → 분쇄 대신 물 온도를 낮춥니다`);
+    else {
+      add('clicks', Math.min(2, over), true, `${why} → 더 굵게 갈아 추출을 줄입니다`);
+      add('temp', -1, over >= 2, '온도도 1°C 낮추면 쓴 성분이 덜 나와요');
+    }
+    if (has('astringent')) {
+      if (r.pours > 1) add('pours', -1, false, '떫은맛은 물을 여러 번 세게 부어 가루가 휘저어질 때도 나요 → 붓기 횟수를 1회 줄입니다');
+      tips.push('떫은 맛: 물줄기를 가늘고 낮게, 마지막 붓기 후 드리퍼를 흔들지 않기.');
+    }
+    if (has('muddy')) tips.push('텁텁한 맛: 분쇄 후 체망으로 미분을 털어 내거나, 종이 필터를 뜨거운 물로 충분히 헹구세요.');
+  }
+
+  if (has('flat') && !has('strong')) {
+    add('ratio', -1, true, '밍밍함 = 물이 많아 묽음 → 물을 줄여 진하게 합니다');
+    if (!under && !over && !long) add('clicks', -1, false, '끝맛까지 짧다면 1클릭 곱게 갈아 추출도 조금 높여 보세요');
+  }
+  if (has('strong') && !has('flat')) add('ratio', 1, true, '너무 진함 → 물을 늘려 연하게 합니다');
+  if (has('muddy') && !has('flat') && !has('strong')) add('ratio', 0.5, false, '뒷맛이 무겁게 깔리면 물을 조금 늘려 가볍게 해 보세요');
+  if (has('flat') && has('strong')) tips.push('밍밍함과 진함을 같이 골랐어요. 농도(비율)는 그대로 두고 맛 항목부터 맞춰 보세요.');
+
+  if (has('noaroma')) {
+    if (over) tips.push('향이 약한데 과한 추출 맛도 나요 → 온도는 올리지 않았어요. 원두가 오래됐다면 새 원두가 가장 효과적이에요.');
+    else add('temp', 1, true, '향이 약함 → 물 온도를 1°C 올려 향 성분을 더 끌어냅니다');
+  }
+
+  const sugs = [...map.values()].map(x => {
+    const cap = TUNE_CAP[x.k] ?? Infinity;
+    return { k: x.k, d: clamp(r1(x.d), -cap, cap), on: x.on, why: x.why.join(' / ') };
+  }).filter(x => x.d !== 0);
+  return { sugs, tips };
+}
+
+// 체크리스트 상태 t = { flaws, sugOn, sugKey, manual, computed, edit }
+// from: 조정 전 레시피, time: 실제 추출 시간 → 추천안(computed)에 직접 고친 값(manual)을 덮어 edit 를 만든다
+function newTune() { return { flaws: [], sugOn: [], sugKey: '', manual: {}, computed: null, edit: null }; }
+function tuneRefresh(t, from, time) {
+  const res = tuneSuggest(from, t.flaws, time);
+  const key = JSON.stringify([t.flaws, time, from]);
+  if (t.sugKey !== key) { t.sugKey = key; t.sugOn = res.sugs.map(x => x.on); }
+  const out = { ...from };
+  res.sugs.forEach((x, i) => { if (t.sugOn[i]) applyDelta(out, x.k, x.d); });
+  if (out.timeMin > out.timeMax) out.timeMax = out.timeMin;
+  t.computed = out;
+  t.edit = { ...out, ...t.manual };
+  return res;
+}
+// 편집기에서 직접 고친 값만 manual 에 남김 (추천안과 같아지면 지움)
+function tuneKeepManual(t) {
+  for (const f of FIELDS) {
+    if (f.virtual) continue;
+    if (t.edit[f.k] !== t.computed[f.k]) t.manual[f.k] = t.edit[f.k]; else delete t.manual[f.k];
+  }
+}
+function tuneChecklistHtml(t) {
+  return `<div class="flaws">${FLAWS.map(f => `<button data-act="flaw" data-k="${f.k}" class="flaw f-${f.ex}${t.flaws.includes(f.k) ? ' on' : ''}"><b>${t.flaws.includes(f.k) ? '☑' : '☐'} ${f.label}</b><small>${f.sub}</small></button>`).join('')}</div>`;
+}
+function tunePanelHtml(t, res, cur) {
+  if (!t.flaws.length) return `<div class="muted small">위에서 아쉬운 맛을 고르면 추천 조정이 나타나요.</div>`;
+  const manualKeys = Object.keys(t.manual);
+  return `
+    ${res.sugs.length ? res.sugs.map((x, i) => {
+      const after = { ...cur }; applyDelta(after, x.k, x.d);
+      return `<label class="sug"><input type="checkbox" data-act="tune-sug" data-i="${i}" ${t.sugOn[i] ? 'checked' : ''}><span><b>${FIELD[x.k].label} ${fmtVal(x.k, cur[x.k], cur)} → ${fmtVal(x.k, after[x.k], after)}${x.k === 'ratio' ? ` (물 ${water(cur)}→${water(after)}g)` : x.k === 'clicks' ? ` (≈${clicksToUm(cur.clicks)}→${clicksToUm(after.clicks)}µm)` : ''}</b><small>${esc(x.why)}</small></span></label>`;
+    }).join('') : '<div class="muted small">레시피 숫자보다 붓는 방법을 먼저 바꿔 보세요.</div>'}
+    ${res.tips.map(tip => `<div class="hint">${esc(tip)}</div>`).join('')}
+    ${t.sugOn.filter(Boolean).length > 2 ? '<div class="hint">한 번에 한두 가지만 바꿔야 어떤 변화가 효과였는지 알 수 있어요.</div>' : ''}
+    <details class="tune-ed" ${t.edOpen ? 'open' : ''}><summary>추천안 직접 고치기${manualKeys.length ? ` (${manualKeys.length}개 고침)` : ''}</summary>
+      <div class="muted small" style="margin:4px 0 6px">테두리가 칠해진 칸이 지금 레시피와 달라지는 값이에요.</div>
+      ${editorHtml('tune', t.edit, cur)}
+      ${manualKeys.length ? `<div class="btns"><button data-act="tune-unmanual">추천안대로 되돌리기</button></div>` : ''}
+    </details>
+    <div class="hint${sameRecipe(t.edit, cur) ? '' : ' good'}">${sameRecipe(t.edit, cur) ? '바뀌는 값이 없어요.' : `다음 레시피: ${esc(diffText(cur, t.edit))}`}</div>`;
+}
+
+// ───────── 알림·진동·화면 유지 ─────────
+
+function toast(msg) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => el.classList.remove('show'), 2600);
+}
+function buzz(ms = 250) {
+  try { const H = window.Capacitor?.Plugins?.Haptics; if (H) { H.vibrate({ duration: ms }); return; } } catch (e) {}
+  try { navigator.vibrate?.(ms); } catch (e) {}
+}
+let audioCtx = null;
+function beep(freq = 880, ms = 160) {
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.frequency.value = freq; o.connect(g); g.connect(audioCtx.destination);
+    g.gain.setValueAtTime(0.25, audioCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + ms / 1000);
+    o.start(); o.stop(audioCtx.currentTime + ms / 1000);
+  } catch (e) {}
+}
+let wakeLock = null;
+async function keepAwake(on) {
+  try {
+    if (on && !wakeLock && 'wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen');
+    else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch (e) {}
+}
+
+// ───────── 레시피 편집기 (공용) ─────────
+
+// ctx: 'draft'(원두 상세), 'brew'(이번 추출만), 'form'(원두 등록)
+function editorHtml(ctx, rec, base) {
+  return FIELDS.map(f => {
+    let val;
+    if (f.k === 'water') val = water(rec);
+    else if (f.k === 'clicks') val = clicksDisp(rec.clicks);
+    else if (f.time) val = fmtTime(rec[f.k]);
+    else val = rec[f.k];
+    const changed = base && (f.k === 'water' ? water(rec) !== water(base) : rec[f.k] !== base[f.k]);
+    const sub = f.k === 'clicks' ? `${grinder().name} · ≈${clicksToUm(rec.clicks)}µm` : f.sub;
+    return `<div class="ed-row${changed ? ' changed' : ''}">
+      <div class="lbl">${f.label}${sub ? `<small>${esc(sub)}</small>` : ''}</div>
+      <button data-act="ed-step" data-ctx="${ctx}" data-k="${f.k}" data-dir="-1">−</button>
+      <input data-ed="${ctx}" data-k="${f.k}" value="${esc(f.k === 'ratio' ? val : val)}" inputmode="${f.time ? 'text' : 'decimal'}">
+      <button data-act="ed-step" data-ctx="${ctx}" data-k="${f.k}" data-dir="1">+</button>
+      <span class="unit">${f.k === 'ratio' ? '' : f.time ? '' : f.unit}</span>
+    </div>`;
+  }).join('');
+}
+// 원두량 변경: 비율은 유지(물 자동), 뜸 물은 비례, 목표 시간은 원두 1g당 3초 가감 — 항상 base 기준으로 계산
+function setDose(rec, v, base) {
+  base = base || rec;
+  rec.dose = r1(clamp(v, FIELD.dose.min, FIELD.dose.max));
+  rec.bloomWater = clamp(Math.round(base.bloomWater * rec.dose / base.dose), FIELD.bloomWater.min, FIELD.bloomWater.max);
+  const dt = Math.round((rec.dose - base.dose) * 3 / 5) * 5;
+  rec.timeMin = clamp(base.timeMin + dt, FIELD.timeMin.min, FIELD.timeMin.max);
+  rec.timeMax = clamp(base.timeMax + dt, FIELD.timeMax.min, FIELD.timeMax.max);
+}
+function edStep(rec, k, dir, base) {
+  const f = FIELD[k];
+  if (k === 'dose') { setDose(rec, rec.dose + dir * f.step, base); return; }
+  if (k === 'water') {
+    const w = clamp(water(rec) + dir * f.step, f.min, f.max);
+    rec.ratio = r1(w / rec.dose);
+    return;
+  }
+  const step = f.step === 'grind' ? grindStep() : f.step;
+  rec[k] = r1(clamp(rec[k] + dir * step, f.min, f.max));
+  if (k === 'timeMin' && rec.timeMin > rec.timeMax) rec.timeMax = rec.timeMin;
+  if (k === 'timeMax' && rec.timeMax < rec.timeMin) rec.timeMin = rec.timeMax;
+}
+function edSet(rec, k, raw, base) {
+  const f = FIELD[k];
+  let v = f.time ? parseTime(raw) : parseFloat(String(raw).replace(',', '.'));
+  if (!isFinite(v)) return;
+  if (k === 'dose') { setDose(rec, v, base); return; }
+  if (k === 'water') { rec.ratio = r1(clamp(v, f.min, f.max) / rec.dose); return; }
+  if (k === 'clicks') v = clicksFromDisp(v);
+  rec[k] = r1(clamp(v, f.min, f.max));
+}
+function ctxRecipe(ctx) {
+  if (ctx === 'draft') return view.draft;
+  if (ctx === 'brew') return session && session.recipe;
+  if (ctx === 'form') return view.form && view.form.recipe;
+  if (ctx === 'tune') { const t = activeTune(); return t && t.edit; }
+  return null;
+}
+function ctxBase(ctx) {
+  if (ctx === 'draft') { const b = beanById(location.hash.split('/')[2]); return b && b.recipe; }
+  if (ctx === 'brew') return session && session.base;
+  if (ctx === 'tune') { const t = activeTune(); return t && t.computed; }
+  return null;
+}
+// 지금 화면의 맛 체크리스트 (맛 평가 화면이면 session, 원두의 '레시피 수정' 화면이면 view)
+function activeTune() {
+  if (location.hash.startsWith('#/rate')) return session && session.tune;
+  if (location.hash.startsWith('#/tune')) return view.tune;
+  return null;
+}
+
+// ───────── 라우팅 ─────────
+
+let view = {};          // 현재 화면의 임시 상태
+let session = null;     // 진행 중인 추출 (타이머·평가)
+let timerInt = null;
+
+function render() {
+  const h = location.hash.slice(1) || '/';
+  const p = h.split('/').filter(Boolean);
+  const key = h;
+  if (view.key !== key) view = { key };
+  if (p[0] !== 'brew') { clearInterval(timerInt); timerInt = null; }
+  if (p[0] !== 'note') { clearInterval(noteTimerInt); noteTimerInt = null; }
+
+  let html = '', tab = 'home';
+  document.body.classList.toggle('guest', !auth);
+  if (!auth) html = viewLogin();
+  else if (!p.length) html = viewHome();
+  else if (p[0] === 'share') { tab = 'share'; html = p[1] === 'bean' || p[1] === 'note' ? viewShared(p[1], p[2], p[3]) : viewShare(); }
+  else if (p[0] === 'beans') { tab = 'beans'; html = viewBeans(); }
+  else if (p[0] === 'bean' && p[1] === 'new') { tab = 'beans'; html = viewBeanForm(null); }
+  else if (p[0] === 'bean' && p[2] === 'edit') { tab = 'beans'; html = viewBeanForm(p[1]); }
+  else if (p[0] === 'bean') { tab = 'beans'; html = viewBean(p[1]); }
+  else if (p[0] === 'brew') html = viewBrew(p[1], p[2]);
+  else if (p[0] === 'rate') html = viewRate();
+  else if (p[0] === 'tune') { tab = 'beans'; html = viewTune(p[1]); }
+  else if (p[0] === 'standard') { tab = 'standard'; html = p[1] === 'edit' ? viewStdEdit() : viewStandard(); }
+  else if (p[0] === 'log') { tab = 'log'; html = viewLog(); }
+  else if (p[0] === 'notes') { tab = 'notes'; html = viewNotes(); }
+  else if (p[0] === 'note' && p[1] === 'new') { tab = 'notes'; html = viewNoteForm('new', p[2]); }
+  else if (p[0] === 'note' && p[2] === 'edit') { tab = 'notes'; html = viewNoteForm(p[1]); }
+  else if (p[0] === 'note') { tab = 'notes'; html = viewNote(p[1]); }
+  else if (p[0] === 'settings') { tab = 'settings'; html = viewSettings(); }
+  else html = viewHome();
+
+  $('#app').innerHTML = html;
+  document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === tab));
+  if (auth && p[0] === 'brew') startTicker();
+  if (auth && view.nf?.servedAt && $('#nt-clock')) startNoteTimer();
+}
+function go(hash, replace) {
+  if (replace) { location.replace('#' + hash); }
+  else location.hash = hash;
+}
+function rerender() { const y = window.scrollY; render(); window.scrollTo(0, y); }
+
+// ───────── 화면: 홈 ─────────
+
+function viewHome() {
+  const beans = state.beans.filter(b => !b.archived)
+    .map(b => ({ b, st: beanStats(b.id) }))
+    .sort((x, y) => (y.st.last || y.b.created) - (x.st.last || x.b.created));
+  const recent = state.brews.slice(0, 3);
+  return `
+    <h1>☕ 오늘의 커피</h1>
+    ${session && session.running ? `<div class="hint"><a href="#/brew/${session.src.type}/${session.src.id}">추출 진행 중 — 타이머로 돌아가기 ›</a></div>` : ''}
+    <h2>내 원두로 추출</h2>
+    ${beans.length ? beans.map(({ b, st }) => `
+      <div class="card">
+        <div class="row">
+          <div class="grow">
+            <div class="title">${esc(b.name)}</div>
+            <div class="chips"><span class="chip r-${b.roast}">${roastLabel(b)}</span>${b.roastDate ? `<span class="chip">D+${daysSince(b.roastDate)}</span>` : ''}${st.avg ? `<span class="chip">★ ${st.avg}</span>` : ''}</div>
+            <div class="summary">${summary(b.recipe)}</div>
+          </div>
+          <a class="btn btn-primary btn-sm" href="#/brew/bean/${b.id}">추출</a>
+        </div>
+      </div>`).join('') : `<div class="card empty">아직 등록한 원두가 없어요.<div class="btns"><a class="btn btn-primary" href="#/bean/new">첫 원두 등록하기</a></div></div>`}
+    <h2 class="row"><span class="grow">표준 레시피로 추출</span><a class="small" href="#/standard">📋 표준 표 보기 ›</a></h2>
+    <div class="seg">${ROASTS.map(r => `<a class="btn btn-sm" href="#/brew/std/${r}">${ROAST_LABEL[r]}</a>`).join('')}</div>
+    ${recent.length ? `<h2>최근 기록</h2>${recent.map(x => brewCard(x)).join('')}<a class="btn btn-ghost" href="#/log">전체 기록 ›</a>` : ''}
+  `;
+}
+
+// ───────── 화면: 원두 목록·상세·등록 ─────────
+
+function viewBeans() {
+  const showArch = view.showArch;
+  const list = state.beans.filter(b => !!b.archived === !!showArch);
+  return `
+    <h1><span class="grow">🫘 내 원두</span>
+      <button class="btn-sm" data-act="toggle-arch">${showArch ? '사용 중 보기' : '다 마신 원두'}</button></h1>
+    ${list.length ? list.map(b => {
+      const st = beanStats(b.id);
+      return `<div class="card tap" data-act="open-bean" data-id="${b.id}">
+        <div class="title">${esc(b.name)}</div>
+        <div class="muted small">${esc([b.roaster, b.origin].filter(Boolean).join(' · '))}</div>
+        <div class="chips">
+          <span class="chip r-${b.roast}">${roastLabel(b)}</span>
+          <span class="chip">${PROCESS[b.process]?.label || ''}</span>
+          ${b.roastDate ? `<span class="chip">D+${daysSince(b.roastDate)}</span>` : ''}
+          <span class="chip">추출 ${st.count}회</span>
+          ${st.avg ? `<span class="chip">★ ${st.avg}</span>` : ''}
+        </div>
+        <div class="summary">${summary(b.recipe)}</div>
+      </div>`;
+    }).join('') : `<div class="empty">${showArch ? '다 마신 원두가 없어요.' : '+ 버튼으로 원두를 등록하세요.<br><span class="small">로스팅·가공방식에 맞춰 표준 레시피에서 시작점을 만들어 드려요.</span>'}</div>`}
+    ${showArch ? '' : '<a class="btn fab" href="#/bean/new" style="display:flex;align-items:center;justify-content:center">+</a>'}
+  `;
+}
+
+function viewBean(id) {
+  const b = beanById(id);
+  if (!b) return `<div class="empty">원두를 찾을 수 없어요.</div>`;
+  if (!view.draft) view.draft = { ...b.recipe };
+  const dirty = !sameRecipe(view.draft, b.recipe);
+  const st = beanStats(id);
+  const std = recipeFromStd(b.roast, b.process);
+  const vsStd = diffText(std, b.recipe);
+  const brews = state.brews.filter(x => x.beanId === id).slice(0, 10);
+  const hint = ageHint(b);
+  return `
+    <h1><a href="#/beans" class="btn-ghost">‹</a><span class="grow">${esc(b.name)}</span><a class="btn btn-sm" href="#/bean/${id}/edit">편집</a></h1>
+    <div class="card">
+      <div class="chips">
+        <span class="chip r-${b.roast}">${roastLabel(b)}</span>
+        <span class="chip">${PROCESS[b.process]?.label || ''}</span>
+        ${b.roaster ? `<span class="chip">${esc(b.roaster)}</span>` : ''}
+        ${b.origin ? `<span class="chip">${esc(b.origin)}</span>` : ''}
+        ${b.roastDate ? `<span class="chip">로스팅 ${b.roastDate} (D+${daysSince(b.roastDate)})</span>` : ''}
+      </div>
+      ${b.notes ? `<div class="summary">향미 노트: ${esc(b.notes)}</div>` : ''}
+      <div class="summary">추출 ${st.count}회${st.avg ? ` · 평균 ★ ${st.avg}` : ''}</div>
+    </div>
+    ${hint ? `<div class="hint">${esc(hint)}</div>` : ''}
+    ${b.from ? `<div class="hint">🌍 ${esc(b.from.nickname)}님이 공유한 레시피에서 시작했어요.</div>` : ''}
+    <a class="btn btn-primary btn-block" href="#/brew/bean/${id}">이 레시피로 추출하기</a>
+    <a class="btn btn-block tune-btn" href="#/tune/${id}">😕 맛이 아쉬웠나요? 레시피 수정</a>
+    <a class="btn btn-block" href="#/note/new/${id}" style="margin-top:8px;text-align:center">📓 이 원두로 컵노트 쓰기${(state.notes || []).some(n => n.beanId === id) ? ` (${state.notes.filter(n => n.beanId === id).length}개 있음)` : ''}</a>
+
+    <h2>내 레시피</h2>
+    <div class="card">
+      ${editorHtml('draft', view.draft, b.recipe)}
+      ${dirty ? `<div class="btns"><button data-act="draft-reset">되돌리기</button><button class="btn-primary" data-act="draft-save">변경 저장</button></div>` : ''}
+      <div class="summary">표준(${ROAST_LABEL[b.roast]}${b.process !== 'washed' ? '·' + PROCESS[b.process].label : ''}) 대비: ${vsStd ? esc(vsStd) : '변경 없음'}</div>
+    </div>
+
+    <h2>🧊 아이스 레시피</h2>
+    <div class="card">
+      <b>${iceText(beanRecipe(b, 'ice'))}</b>
+      ${b.iceRecipe ? `<div class="summary">${summary(b.iceRecipe)}</div>
+        <div class="summary">핫 레시피 대비: ${esc(diffText(b.recipe, b.iceRecipe))}</div>
+        <div class="btns"><button data-act="ice-reset" data-id="${id}">핫 레시피와 같게 되돌리기</button></div>`
+      : `<div class="summary">핫 레시피와 같은 물로 내려요. 아이스로 맛 평가해 바꾸면 여기에만 따로 저장돼요.</div>`}
+    </div>
+
+    <h2>레시피 변경 이력 <span class="muted small">(표준에서 시작 → 지금)</span></h2>
+    <div class="card">${historyHtml(b)}</div>
+
+    <h2>추출 기록</h2>
+    ${brews.length ? brews.map(x => brewCard(x)).join('') : '<div class="muted small">아직 추출 기록이 없어요.</div>'}
+
+    <h2>🌍 공유</h2>
+    <div class="card">
+      <label class="sug" style="margin:0"><input type="checkbox" data-act="bean-share" data-id="${id}" ${b.shared ? 'checked' : ''}><span><b>공유 페이지에 올리기</b><small>다른 사용자가 이 원두의 지금 레시피·변경 이력·추출 기록(메모 포함)을 보고 자기 원두로 가져갈 수 있어요. 끄면 바로 내려가요.</small></span></label>
+      ${b.shared ? `<div class="muted small" style="margin-top:6px">저장되면 몇 초 뒤 공유 탭에 올라가요.</div>` : ''}
+    </div>
+
+    <div class="btns" style="margin-top:24px">
+      <button data-act="bean-archive" data-id="${id}">${b.archived ? '사용 중으로 되돌리기' : '다 마심 (보관)'}</button>
+      <button class="btn-danger" data-act="bean-delete" data-id="${id}">삭제</button>
+    </div>
+  `;
+}
+
+// 시작점: 원두 등록 때 저장한 표준 레시피. 옛 원두(저장 전)는 지금 표준으로 계산해 보여 준다.
+function beanStart(b) {
+  return b.start || { at: b.created, recipe: recipeFromStd(b.roast, b.process), label: startLabel(b), guess: true };
+}
+// 표준 시작점 → 변경 1 → 변경 2 … → 현재 (위에서 아래로 시간순). 각 단계에 그때 레시피 전체와 되돌리기 버튼.
+// o.ro: 공유 페이지(읽기 전용) — 되돌리기 없음, o.brews: 그 원두의 추출 기록
+function historyHtml(b, o = {}) {
+  const start = o.ro && !b.start ? null : beanStart(b);
+  const cur = { hot: b.recipe, ice: beanRecipe(b, 'ice') };
+  const nowIdx = {};   // 핫·아이스 각각 가장 최근 단계가 지금 레시피면 '현재'
+  b.history.forEach((h, i) => { const sv = h.serve || 'hot'; if (h.recipe && nowIdx[sv] === undefined) nowIdx[sv] = i; });
+  const isNow = (h, i) => nowIdx[h.serve || 'hot'] === i && sameRecipe(h.recipe, cur[h.serve || 'hot']);
+  const brewNote = id => {
+    const x = id && (o.brews || state.brews).find(y => y.id === id);
+    if (!x) return '';
+    const taste = x.flaws?.length ? flawText(x.flaws) : [BAL.find(([v]) => v === x.balance)?.[1], STR.find(([v]) => v === x.strength)?.[1]].filter(Boolean).join(' · ');
+    return `<div class="tl-why">그때 맛: ${x.rating ? '★'.repeat(x.rating) + ' · ' : ''}${esc(taste)}${x.time ? ` · ${fmtTime(x.time)}` : ''}${x.memo ? ` · 📝 ${esc(x.memo)}` : ''}</div>`;
+  };
+  const revertBtn = (sv, i, rec) => o.ro || sameRecipe(rec, cur[sv]) ? '' :
+    `<button class="btn-sm" data-act="hist-revert" data-id="${b.id}" data-i="${i}">이 레시피로 되돌리기</button>`;
+  const startNow = start && !b.history.some(h => (h.serve || 'hot') === 'hot' && h.recipe) && sameRecipe(start.recipe, b.recipe);
+  const rows = !start ? [] : [`<li class="tl-start${startNow ? ' now' : ''}">
+      <div class="tl-head"><b>시작 · ${esc(start.label)}</b>${startNow ? '<span class="chip now-chip">현재</span>' : ''}<span class="grow"></span><span class="muted small">${fmtDate(start.at)}</span></div>
+      <div class="tl-rec">${summary(start.recipe)}</div>
+      ${start.guess ? '<div class="muted small">등록할 때 값이 저장되지 않은 원두라 지금 표준으로 계산한 값이에요.</div>' : ''}
+      ${revertBtn('hot', 'start', start.recipe)}
+    </li>`];
+  b.history.map((h, i) => ({ h, i })).reverse().forEach(({ h, i }) => {
+    const sv = h.serve || (/^아이스|아이스 /.test(h.text) ? 'ice' : 'hot'), now = h.recipe && isNow(h, i);
+    rows.push(`<li class="${h.restart ? 'tl-start' : ''}${sv === 'ice' ? ' ice' : ''}${now ? ' now' : ''}">
+      <div class="tl-head">${sv === 'ice' ? '<span class="chip">🧊 아이스</span>' : ''}${now ? '<span class="chip now-chip">현재</span>' : ''}<span class="grow"></span><span class="muted small">${fmtDate(h.at)}</span></div>
+      <div class="tl-text">${esc(h.text)}</div>
+      ${brewNote(h.brewId)}
+      ${h.recipe ? `<div class="tl-rec">→ ${summary(h.recipe)}</div>${revertBtn(sv, i, h.recipe)}` : '<div class="muted small">이 무렵엔 레시피 전체를 저장하지 않아 되돌리기가 없어요.</div>'}
+    </li>`);
+  });
+  const vs = start && diffText(start.recipe, b.recipe);
+  return `<ol class="timeline">${rows.join('')}</ol>
+    ${start ? `<div class="summary">시작 대비 지금(핫): ${vs ? esc(vs) : '변경 없음'}</div>` : ''}`;
+}
+function revertRecipe(b, i) {
+  const h = i === 'start' ? { ...beanStart(b), serve: 'hot' } : b.history[+i];
+  if (!h || !h.recipe) return;
+  const sv = h.serve || 'hot', diff = diffText(beanRecipe(b, sv), h.recipe);
+  const when = i === 'start' ? '시작(표준)' : fmtDate(h.at);
+  if (!diff) { toast('지금 레시피와 같아요'); return; }
+  if (!confirm(`${sv === 'ice' ? '아이스 ' : ''}레시피를 ${when} 시점으로 되돌릴까요?\n\n${diff}\n\n(지금까지의 이력은 그대로 남아요)`)) return;
+  changeRecipe(b, sv, h.recipe, `${sv === 'ice' ? '아이스 ' : ''}${when} 레시피로 되돌림: ${diff}`, { revertOf: h.at });
+  save(); view.draft = null; toast('레시피를 되돌렸어요'); rerender();
+}
+
+function viewBeanForm(id) {
+  const b = id ? beanById(id) : null;
+  if (!view.form) {
+    view.form = b ? { name: b.name, roaster: b.roaster, origin: b.origin, process: b.process, roast: b.roast, roastKnown: b.roastKnown !== false, roastDate: b.roastDate, notes: b.notes, um: '', recalc: false }
+                  : { name: '', roaster: '', origin: '', process: 'washed', roast: 'medium', roastKnown: false, roastDate: '', notes: '', um: '', recalc: true };
+  }
+  const f = view.form;
+  const start = startRecipe(f);
+  const pnote = PROCESS[f.process]?.note;
+  return `
+    <h1><a href="${b ? '#/bean/' + id : '#/beans'}" class="btn-ghost">‹</a>${b ? '원두 편집' : '원두 등록'}</h1>
+    <label class="f">원두 이름 *</label>
+    <input class="f" data-form="name" value="${esc(f.name)}" placeholder="예: 에티오피아 예가체프 코체레">
+    <label class="f">로스터리</label>
+    <input class="f" data-form="roaster" value="${esc(f.roaster)}" placeholder="예: 프릳츠">
+    <label class="f">산지·품종</label>
+    <input class="f" data-form="origin" value="${esc(f.origin)}" placeholder="예: 에티오피아 / 74110">
+    <label class="f">로스팅 정보</label>
+    <div class="seg">
+      <button data-act="form-known" data-v="0" class="${!f.roastKnown ? 'on' : ''}">모름 (표준부터 시작)</button>
+      <button data-act="form-known" data-v="1" class="${f.roastKnown ? 'on' : ''}">봉투에 표기됨</button>
+    </div>
+    <label class="f">${f.roastKnown ? '로스팅 정도' : '로스팅 추정 (모르면 미디엄 그대로)'}</label>
+    <div class="seg">${ROASTS.map(r => `<button data-act="form-pick" data-k="roast" data-v="${r}" class="${f.roast === r ? 'on' : ''}">${ROAST_LABEL[r]}</button>`).join('')}</div>
+    ${f.roastKnown ? '' : `<div class="muted small" style="margin-top:4px">원두 색으로 짐작: 밝은 갈색·무광 → 라이트 / 밀크초콜릿색 → 미디엄 / 짙은 갈색·기름기 → 다크.<br>추출 후 맛 평가에 따라 로스팅 분류를 바꾸자고 제안해 드려요.</div>`}
+    <label class="f">가공 방식</label>
+    <div class="seg">${Object.entries(PROCESS).map(([k, v]) => `<button data-act="form-pick" data-k="process" data-v="${k}" class="${f.process === k ? 'on' : ''}">${v.label}</button>`).join('')}</div>
+    <label class="f">로스팅 날짜 <span class="muted">(모르면 비워 두세요)</span></label>
+    <input class="f" type="date" data-form="roastDate" value="${esc(f.roastDate)}">
+    <label class="f">향미 노트</label>
+    <input class="f" data-form="notes" value="${esc(f.notes)}" placeholder="예: 자스민, 레몬, 홍차">
+    ${!b || f.recalc ? `<label class="f">권장 분쇄도 µm (로스터리·바리스타 레시피에 있으면)</label>
+    <input class="f" data-form="um" value="${esc(f.um)}" inputmode="numeric" placeholder="예: 850 → 내 그라인더 클릭으로 바꿔 드려요">` : ''}
+
+    ${b ? `<label class="f" style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-act="form-recalc" ${f.recalc ? 'checked' : ''} style="width:20px;height:20px"> 레시피를 표준으로 다시 계산 (지금까지 맞춘 값은 이력에 남아요)</label>` : ''}
+    ${!b || f.recalc ? `<div class="hint">시작 레시피: ${summary(start)}${+f.um > 0 ? `<br><span class="muted">분쇄도는 ${+f.um}µm 기준 (1클릭 ≈ ${r1(umPerClick())}µm)</span>` : ''}${pnote ? `<br><span class="muted">${esc(pnote)}</span>` : ''}</div>` : ''}
+
+    <div class="btns"><button class="btn-primary" data-act="form-save">${b ? '저장' : '등록'}</button></div>
+  `;
+}
+
+// ───────── 화면: 추출 (타이머) ─────────
+
+function viewBrew(type, id) {
+  let bean = null, title;
+  if (type === 'bean') {
+    bean = beanById(id);
+    if (!bean) return `<div class="empty">원두를 찾을 수 없어요.</div>`;
+    title = bean.name;
+  } else {
+    if (!ROASTS.includes(id)) id = 'medium';
+    title = `표준 · ${ROAST_LABEL[id]}`;
+  }
+  if (!session || session.src.type !== type || session.src.id !== id) {
+    if (session && session.running && !confirm('진행 중인 추출이 있어요. 새로 시작할까요?')) { go(`/brew/${session.src.type}/${session.src.id}`, true); return ''; }
+    const serve = state.settings.serve === 'ice' ? 'ice' : 'hot';
+    const base = bean ? beanRecipe(bean, serve) : recipeFromStd(id);
+    session = { src: { type, id }, serve, base: { ...base }, recipe: { ...base }, acc: 0, startTs: 0, running: false, stepIdx: -1, fb: null };
+  }
+  const r = session.recipe, steps = buildSteps(r);
+  const changed = !sameRecipe(r, session.base);
+  const hint = bean ? ageHint(bean) : '';
+  return `
+    <h1><a href="${bean ? '#/bean/' + bean.id : '#/'}" class="btn-ghost">‹</a><span class="grow">${esc(title)}</span></h1>
+    <div class="seg" style="margin-bottom:10px">
+      <button data-act="serve-set" data-v="hot" class="${session.serve === 'hot' ? 'on' : ''}">☕ 핫</button>
+      <button data-act="serve-set" data-v="ice" class="${session.serve === 'ice' ? 'on' : ''}">🧊 아이스</button>
+    </div>
+    <div class="card">
+      <div class="row">
+        <div class="grow"><b>원두량</b><div class="muted small">물·뜸 물·목표 시간·붓기 일정이 함께 바뀌어요${r.dose !== session.base.dose ? ` (기준 ${session.base.dose}g)` : ''}</div></div>
+        <button class="dose-btn" data-act="ed-step" data-ctx="brew" data-k="dose" data-dir="-2">−</button>
+        <input class="dose-v" data-ed="brew" data-k="dose" value="${r.dose}" inputmode="decimal">
+        <button class="dose-btn" data-act="ed-step" data-ctx="brew" data-k="dose" data-dir="2">+</button>
+      </div>
+      <div class="seg" style="margin-top:10px">${[10, 12, 15, 18, 20, 25].map(g => `<button data-act="dose-set" data-v="${g}" class="${r.dose === g ? 'on' : ''}">${g}g</button>`).join('')}</div>
+    </div>
+    <div class="stats">
+      <div class="stat"><b>${r.dose}g</b><span>원두</span></div>
+      <div class="stat"><b>${water(r)}g</b><span>물 (1:${r.ratio})</span></div>
+      <div class="stat"><b>${clicksDisp(r.clicks)}</b><span>클릭 ≈${clicksToUm(r.clicks)}µm</span></div>
+      <div class="stat"><b>${r.temp}°</b><span>물 온도</span></div>
+    </div>
+    ${session.serve === 'ice' ? `<div class="hint">🧊 <b>${iceText(r)}</b><br>잔에 얼음을 가득 채우고 저울을 0으로 맞춘 뒤, 그 위로 뜨거운 물 ${water(r)}g을 내려요. 얼음은 따로 재지 않아요.</div>` : ''}
+    ${hint ? `<div class="hint">${esc(hint)}</div>` : ''}
+    <details id="brew-ed" ${view.edOpen ? 'open' : ''}><summary>이번 추출만 조정${changed ? ' (변경됨)' : ''}</summary>
+      <div class="card">${editorHtml('brew', r, session.base)}
+      ${changed ? `<div class="btns"><button data-act="brew-reset">원래 레시피로</button></div>` : ''}</div>
+    </details>
+
+    <div class="card timer">
+      <div class="clock" id="t-clock">0:00</div>
+      <div class="now" id="t-title">준비</div>
+      <div class="target" id="t-target">${r.bloomWater}g</div>
+      <div class="next" id="t-next">시작을 누르면 뜸 들이기부터 안내해요</div>
+      <div class="bar"><i id="t-bar"></i></div>
+      <div class="btns">
+        <button data-act="t-reset" id="t-reset">리셋</button>
+        <button class="btn-primary" data-act="t-toggle" id="t-toggle">시작</button>
+        <button data-act="t-done" id="t-done">완료</button>
+      </div>
+    </div>
+
+    <h2>붓기 일정</h2>
+    <div class="card"><ol class="steps" id="t-steps">${steps.map((s, i) => `
+      <li data-i="${i}"><span class="at">${fmtTime(s.at)}</span><span>${s.title}<br><span class="muted small">${esc(s.desc)}</span></span><span class="to">${s.to}g</span></li>`).join('')}
+    </ol></div>
+    <button class="btn-ghost" data-act="t-skip">타이머 없이 바로 맛 평가 ›</button>
+  `;
+}
+
+function elapsed() { return session ? session.acc + (session.running ? (Date.now() - session.startTs) / 1000 : 0) : 0; }
+
+function startTicker() {
+  clearInterval(timerInt);
+  tick(true);
+  timerInt = setInterval(tick, 200);
+}
+function tick(initial) {
+  if (!session || !$('#t-clock')) return;
+  const r = session.recipe, steps = buildSteps(r), t = elapsed();
+  let idx = -1;
+  if (session.running || t > 0) steps.forEach((s, i) => { if (t >= s.at) idx = i; });
+  if (idx !== session.stepIdx) {
+    if (!initial && session.running && idx >= 0) { buzz(steps[idx].final ? 500 : 250); beep(steps[idx].final ? 660 : 880); }
+    session.stepIdx = idx;
+  }
+  const clock = $('#t-clock');
+  clock.textContent = fmtTime(t);
+  clock.classList.toggle('over', t > r.timeMax);
+  const cur = steps[idx], nxt = steps[idx + 1];
+  if (cur) {
+    $('#t-title').textContent = cur.title;
+    $('#t-target').textContent = cur.final ? `${fmtTime(r.timeMin)}~${fmtTime(r.timeMax)}` : `${cur.to}g`;
+    $('#t-next').textContent = nxt ? `다음: ${nxt.title} (${nxt.final ? '' : nxt.to + 'g, '}${Math.ceil(nxt.at - t)}초 후)` : cur.desc;
+    const span = nxt ? nxt.at - cur.at : Math.max(1, r.timeMax - cur.at);
+    $('#t-bar').style.width = `${clamp((t - cur.at) / span * 100, 0, 100)}%`;
+  }
+  document.querySelectorAll('#t-steps li').forEach((li, i) => {
+    li.classList.toggle('active', i === idx);
+    li.classList.toggle('done', i < idx);
+  });
+  const tg = $('#t-toggle');
+  if (tg) tg.textContent = session.running ? '일시정지' : t > 0 ? '계속' : '시작';
+}
+
+// ───────── 화면: 맛 평가 ─────────
+
+const BAL = [[-2, '많이 시다'], [-1, '약간 시다'], [0, '딱 좋다'], [1, '약간 쓰다'], [2, '많이 쓰다']];
+const STR = [[-2, '많이 연하다'], [-1, '약간 연하다'], [0, '딱 좋다'], [1, '약간 진하다'], [2, '많이 진하다']];
+const BLOOM = [[-1, '거의 안 부풂'], [0, '보통'], [1, '많이 부풂']];
+
+function viewRate() {
+  if (!session) { setTimeout(() => go('/', true)); return ''; }
+  const s = session;
+  if (!s.fb) s.fb = { time: Math.round(s.actualTime || 0), balance: 0, strength: 0, bloom: null, rating: 0, memo: '', saveAsBean: false, beanName: '' };
+  const fb = s.fb, r = s.recipe;
+  const bean = s.src.type === 'bean' ? beanById(s.src.id) : null;
+  const sugs = suggest(r, fb);
+  if (!s.sugOn || s.sugKey !== JSON.stringify([fb.balance, fb.strength, fb.time])) {
+    s.sugKey = JSON.stringify([fb.balance, fb.strength, fb.time]);
+    s.sugOn = sugs.map(x => x.on);
+  }
+  const snapChanged = !sameRecipe(r, s.base);
+  if (s.keepSnap === undefined) s.keepSnap = snapChanged;
+  const rs = roastSuggest();
+  const roastKey = JSON.stringify([fb.balance, fb.bloom, fb.saveAsBean]);
+  if (s.roastKey !== roastKey) { s.roastKey = roastKey; s.roastOn = !!(rs && rs.strong); }
+  const roastOn = !!(rs && s.roastOn);
+  const roastBean = bean && bean.roastKnown === false;
+  const tuneFrom = s.keepSnap ? r : s.base;
+  const tuneRes = s.tune ? tuneRefresh(s.tune, tuneFrom, fb.time) : null;
+  const preview = nextRecipe();
+  const tState =fb.time ? (fb.time > r.timeMax ? `목표보다 ${fb.time - r.timeMax}초 느림` : fb.time < r.timeMin ? `목표보다 ${r.timeMin - fb.time}초 빠름` : '목표 시간 안') : '';
+  return `
+    <h1><a href="#/brew/${s.src.type}/${s.src.id}" class="btn-ghost">‹</a>맛 평가</h1>
+    <div class="muted small">${s.serve === 'ice' ? '🧊 아이스 · ' : ''}${esc(bean ? bean.name : '표준 · ' + ROAST_LABEL[s.src.id])} — ${summary(r)}</div>
+
+    <label class="f">실제 추출 시간 (분:초)</label>
+    <div class="row"><input class="f" data-fb="time" value="${fb.time ? fmtTime(fb.time) : ''}" placeholder="2:45" style="max-width:120px"><span class="muted small">${tState}</span></div>
+
+    ${s.tune ? `
+    <label class="f row"><span class="grow">맛이 아쉬운 부분 <span class="muted">(여러 개 선택)</span></span><button class="btn-ghost small" data-act="tune-close">밸런스·농도로 평가 ›</button></label>
+    ${tuneChecklistHtml(s.tune)}
+    ` : `
+    <button class="btn-block tune-btn" data-act="tune-open" style="margin-top:14px">😕 맛이 아쉬워요 · 레시피 수정</button>
+
+    <label class="f">맛 밸런스</label>
+    <div class="seg bal">${BAL.map(([v, l]) => `<button data-act="fb" data-k="balance" data-v="${v}" class="${fb.balance === v ? 'on' : ''} ${v < 0 ? 'neg' : v > 0 ? 'pos' : ''}">${l}</button>`).join('')}</div>
+    <div class="muted small" style="margin-top:4px">시다 = 날카로운 신맛·짠맛·밍밍한 끝맛 / 쓰다 = 쓴맛·떫음·텁텁함</div>
+
+    <label class="f">농도 (바디감)</label>
+    <div class="seg">${STR.map(([v, l]) => `<button data-act="fb" data-k="strength" data-v="${v}" class="${fb.strength === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+    `}
+
+    <label class="f">뜸 들일 때 부풀기 <span class="muted">(선택 · 로스팅 추정에 참고)</span></label>
+    <div class="seg">${BLOOM.map(([v, l]) => `<button data-act="fb" data-k="bloom" data-v="${v}" class="${fb.bloom === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+
+    <label class="f">만족도</label>
+    <div class="stars">${[1, 2, 3, 4, 5].map(n => `<button data-act="fb" data-k="rating" data-v="${n}" class="${fb.rating >= n ? 'on' : ''}">★</button>`).join('')}</div>
+
+    <label class="f">메모</label>
+    <textarea class="f" data-fb="memo" placeholder="향, 단맛, 후미 등">${esc(fb.memo)}</textarea>
+
+    ${s.tune ? `
+    <h2>추천 레시피 조정</h2>
+    <div class="card">
+      ${snapChanged ? `<label class="sug"><input type="checkbox" data-act="keep-snap" ${s.keepSnap ? 'checked' : ''}><span><b>이번에 조정한 설정에서 시작</b><small>${esc(diffText(s.base, r))}</small></span></label>` : ''}
+      ${tunePanelHtml(s.tune, tuneRes, tuneFrom)}
+    </div>` : `
+    <h2>다음 추출 보정 제안</h2>
+    <div class="card">
+      ${rs ? `<label class="sug"><input type="checkbox" data-act="roast-on" ${roastOn ? 'checked' : ''}><span><b>로스팅 분류 ${ROAST_LABEL[rs.from]} → ${ROAST_LABEL[rs.to]} (추정)</b><small>${esc(rs.why)}</small></span></label>` : ''}
+      ${snapChanged && !roastOn ? `<label class="sug"><input type="checkbox" data-act="keep-snap" ${s.keepSnap ? 'checked' : ''}><span><b>이번에 조정한 설정을 레시피에 반영</b><small>${esc(diffText(s.base, r))}</small></span></label>` : ''}
+      ${sugs.length ? sugs.map((x, i) => {
+        const after = { ...r }; applyDelta(after, x.k, x.d);
+        const covered = roastOn && x.k !== 'ratio';
+        return `<label class="sug"${covered ? ' style="opacity:.45"' : ''}><input type="checkbox" data-act="sug" data-i="${i}" ${s.sugOn[i] && !covered ? 'checked' : ''} ${covered ? 'disabled' : ''}><span><b>${FIELD[x.k].label} ${fmtVal(x.k, r[x.k], r)} → ${fmtVal(x.k, after[x.k], after)}${x.k === 'ratio' ? ` (물 ${water(r)}→${water(after)}g)` : x.k === 'clicks' ? ` (≈${clicksToUm(r.clicks)}→${clicksToUm(after.clicks)}µm)` : ''}</b><small>${covered ? '로스팅 분류를 바꾸면 그 표준 레시피로 다시 맞춰요' : esc(x.why)}</small></span></label>`;
+      }).join('') : rs ? '' : `<div class="hint good" style="margin:0">${fb.balance === 0 && fb.strength === 0 ? '균형이 좋아요! 지금 레시피를 유지하세요.' : '바꿀 항목이 없어요.'}</div>`}
+      ${roastBean && fb.balance === 0 && fb.rating >= 4 ? `<div class="hint good">로스팅 추정(${ROAST_LABEL[bean.roast]})이 잘 맞는 것 같아요. 원두 편집에서 '봉투에 표기됨'으로 확정할 수 있어요.</div>` : ''}
+      ${sugs.filter((x, i) => s.sugOn[i]).length > 2 ? '<div class="hint">한 번에 한두 가지만 바꿔야 어떤 변화가 효과였는지 알 수 있어요.</div>' : ''}
+    </div>`}
+
+    ${!bean ? `
+      <label class="sug"><input type="checkbox" data-act="save-as-bean" ${fb.saveAsBean ? 'checked' : ''}><span><b>이 결과로 원두 레시피 만들기</b><small>보정까지 반영된 레시피로 새 원두를 등록해요</small></span></label>
+      ${fb.saveAsBean ? `<input class="f" data-fb="beanName" value="${esc(fb.beanName)}" placeholder="원두 이름">` : ''}` : ''}
+
+    ${(bean || fb.saveAsBean) && !sameRecipe(preview, s.base) ? `<div class="hint">${s.tune ? '저장되는 레시피' : '다음 레시피'}: ${summary(preview)}</div>` : ''}
+    <div class="btns"><button class="btn-primary" data-act="rate-save">기록 저장</button></div>
+  `;
+}
+// 로스팅 정보가 '모름'인 원두(또는 표준 추출 결과로 원두를 만들 때)만, 맛·뜸 관찰로 분류 변경을 제안
+// 신맛 → 더 밝은 로스팅, 쓴맛 → 더 어두운 로스팅. 근거가 두 가지 이상이거나 맛이 강하면 기본 체크.
+function roastSuggest() {
+  const s = session, fb = s.fb;
+  if (s.tune) return null;              // 체크리스트로 직접 조정할 때는 로스팅 분류를 건드리지 않음
+  if (s.serve === 'ice') return null;   // 얼음에 희석된 맛으로는 로스팅을 추정하지 않음 (핫 레시피까지 바뀌는 것도 방지)
+  let roast, prev = [], process = 'washed', age = null;
+  if (s.src.type === 'bean') {
+    const bean = beanById(s.src.id);
+    if (!bean || bean.roastKnown !== false) return null;
+    roast = bean.roast; process = bean.process; age = daysSince(bean.roastDate);
+    prev = state.brews.filter(x => x.beanId === bean.id);
+  } else {
+    if (!fb.saveAsBean) return null;
+    roast = s.src.id;
+  }
+  const b = fb.balance;
+  if (!b) return null;
+  const dir = b < 0 ? -1 : 1;
+  const to = ROASTS[ROASTS.indexOf(roast) + dir];
+  if (!to) return null;
+  const reasons = [];
+  if (Math.abs(b) >= 2) reasons.push(b < 0 ? '신맛이 강함' : '쓴맛이 강함');
+  if (!prev.length) reasons.push(`첫 추출에서 ${b < 0 ? '신맛' : '쓴맛'}`);
+  else if (Math.sign(prev[0].balance) === dir) reasons.push(`지난 추출도 ${b < 0 ? '신맛' : '쓴맛'}`);
+  // 부풂이 적으면 밝은 로스팅, 많으면 어두운 로스팅 쪽 (로스팅 3일 이내는 가스 때문에 판단 제외)
+  if (fb.bloom != null && fb.bloom === dir && !(age != null && age <= 3)) reasons.push(dir < 0 ? '뜸이 거의 안 부풂' : '뜸이 많이 부풂');
+  if (!reasons.length) return null;
+  return {
+    from: roast, to, process,
+    strong: reasons.length >= 2 || Math.abs(b) >= 2,
+    why: `${reasons.join(' · ')} → ${ROAST_LABEL[to]}에 가까워 보여요. ${ROAST_LABEL[to]} 표준 레시피로 다시 맞춥니다.`,
+  };
+}
+function nextRecipe() {
+  const s = session, r = s.recipe;
+  if (s.tune) { tuneRefresh(s.tune, s.keepSnap ? r : s.base, s.fb.time); return { ...s.tune.edit }; }
+  const rs = roastSuggest();
+  const roastOn = !!(rs && s.roastOn);
+  let out;
+  if (roastOn) { out = recipeFromStd(rs.to, rs.process); setDose(out, r.dose, { ...out }); }
+  else out = { ...(s.keepSnap ? r : s.base) };
+  suggest(r, s.fb).forEach((x, i) => { if (s.sugOn[i] && !(roastOn && x.k !== 'ratio')) applyDelta(out, x.k, x.d); });
+  return out;
+}
+function saveRate() {
+  const s = session, fb = s.fb;
+  const bean = s.src.type === 'bean' ? beanById(s.src.id) : null;
+  if (!bean && fb.saveAsBean && !fb.beanName.trim()) { toast('원두 이름을 입력하세요'); return; }
+  const next = nextRecipe();
+  const rs = roastSuggest(), roastOn = !!(rs && s.roastOn);
+  const roastText = roastOn ? `로스팅 분류 ${ROAST_LABEL[rs.from]}→${ROAST_LABEL[rs.to]}(추정)` : '';
+  const change = diffText(s.base, next);
+  const flaws = s.tune ? [...s.tune.flaws] : [];
+  const applied = [roastText, s.serve === 'ice' && change ? `아이스 ${change}` : change].filter(Boolean).join(', ');
+  const brew = {
+    id: uid(), at: Date.now(), serve: s.serve, beanId: bean ? bean.id : null,
+    beanName: bean ? bean.name : `표준 · ${ROAST_LABEL[s.src.id]}`,
+    roast: bean ? bean.roast : s.src.id,
+    recipe: { ...s.recipe }, time: fb.time || null,
+    balance: fb.balance, strength: fb.strength, bloom: fb.bloom ?? null, rating: fb.rating || null, memo: fb.memo.trim(), applied,
+  };
+  if (s.tune) {
+    // 체크리스트로 평가하면 밸런스·농도는 고른 맛에서 추려 기록 (기록 카드·시트용)
+    const ex = e => flaws.some(k => FLAW[k].ex === e);
+    brew.flaws = flaws;
+    brew.balance = ex('under') && !ex('over') ? -1 : ex('over') && !ex('under') ? 1 : 0;
+    brew.strength = ex('weak') && !ex('strong') ? -1 : ex('strong') && !ex('weak') ? 1 : 0;
+  }
+  let target = bean;
+  if (!bean && fb.saveAsBean) {
+    target = newBean({ name: fb.beanName.trim(), roast: roastOn ? rs.to : s.src.id, roastKnown: false, process: 'washed', roastDate: '', roaster: '', origin: '', notes: '' });
+    changeRecipe(target, s.serve, next, `표준 ${s.serve === 'ice' ? '아이스 ' : ''}추출 평가로 생성${roastText ? ` (${roastText})` : ''}${change ? ': ' + change : ''}`, { brewId: brew.id });
+    brew.beanId = target.id; brew.beanName = target.name;
+  } else if (bean && applied) {
+    if (roastOn) bean.roast = rs.to;
+    changeRecipe(bean, s.serve, next, (flaws.length ? `맛 체크(${flawText(flaws)}) → ` : '') + applied, { brewId: brew.id });
+  }
+  state.brews.unshift(brew);
+  save();
+  keepAwake(false);
+  session = null;
+  if (target) { toast(applied ? `다음 추출부터: ${applied}` : '기록을 저장했어요'); go('/bean/' + target.id, true); }
+  else { toast('기록을 저장했어요'); go('/log', true); }
+}
+
+// ───────── 화면: 레시피 수정 (원두 상세 › 맛 체크리스트) ─────────
+// 맛 평가를 이미 저장했거나 건너뛴 뒤에도, 마지막으로 마신 맛을 골라 다음 레시피를 고친다.
+
+function viewTune(id) {
+  const b = beanById(id);
+  if (!b) return `<div class="empty">원두를 찾을 수 없어요.</div>`;
+  if (!view.tuneServe) view.tuneServe = state.brews.find(x => x.beanId === id)?.serve === 'ice' ? 'ice' : 'hot';
+  const serve = view.tuneServe;
+  if (!view.tune) view.tune = newTune();
+  const t = view.tune, cur = beanRecipe(b, serve);
+  const last = state.brews.find(x => x.beanId === id && (x.serve || 'hot') === serve);
+  const res = tuneRefresh(t, cur, last?.time || 0);
+  return `
+    <h1><a href="#/bean/${id}" class="btn-ghost">‹</a><span class="grow">레시피 수정</span></h1>
+    <div class="muted small">${esc(b.name)} — ${summary(cur)}</div>
+    <div class="seg" style="margin-top:10px">
+      <button data-act="tune-serve" data-v="hot" class="${serve === 'hot' ? 'on' : ''}">☕ 핫 레시피</button>
+      <button data-act="tune-serve" data-v="ice" class="${serve === 'ice' ? 'on' : ''}">🧊 아이스 레시피</button>
+    </div>
+    ${last ? `<div class="muted small" style="margin-top:6px">마지막 추출 ${fmtDate(last.at)}${last.time ? ` · ${fmtTime(last.time)} 걸림 (추천에 반영)` : ''}</div>` : ''}
+
+    <label class="f">맛이 아쉬운 부분 <span class="muted">(여러 개 선택)</span></label>
+    ${tuneChecklistHtml(t)}
+
+    <h2>추천 레시피 조정</h2>
+    <div class="card">${tunePanelHtml(t, res, cur)}</div>
+    <div class="btns"><a class="btn" href="#/bean/${id}" style="text-align:center">취소</a><button class="btn-primary" data-act="tune-save" data-id="${id}" ${sameRecipe(t.edit, cur) ? 'disabled' : ''}>다음 레시피로 저장</button></div>
+  `;
+}
+function saveTune(id) {
+  const b = beanById(id), t = view.tune, serve = view.tuneServe;
+  const cur = beanRecipe(b, serve);
+  const change = diffText(cur, t.edit);
+  if (!change) { toast('바뀌는 값이 없어요'); return; }
+  changeRecipe(b, serve, t.edit, `맛 체크(${flawText(t.flaws)}) → ${serve === 'ice' ? '아이스 ' : ''}${change}`, { flaws: [...t.flaws] });
+  save();
+  toast(`다음 추출부터: ${change}`);
+  go('/bean/' + id, true);
+}
+
+// ───────── 화면: 표준 레시피 ─────────
+
+function rangeTxt(a, b, fn = v => v) { return a === b ? fn(a) : `${fn(a)}~${fn(b)}`; }
+function viewStandard() {
+  const S = STD_ROASTS.map(r => [r, state.standard[r]]);
+  const row = (label, fn) => `<tr><th>${label}</th>${S.map(([, s]) => `<td>${fn(s)}</td>`).join('')}</tr>`;
+  return `
+    <h1><span class="grow">📋 표준 레시피</span><a class="btn btn-sm" href="#/standard/edit">편집</a></h1>
+    <div class="muted small" style="margin-bottom:8px">${esc(grinder().name)} 기준 · 새 원두는 이 표의 가운데 값에서 시작해요</div>
+    <div class="tbl-wrap"><table class="std">
+      <thead><tr><th>항목</th>${S.map(([r]) => `<th>${ROAST_LABEL[r]}</th>`).join('')}</tr></thead>
+      <tbody>
+        ${row('원두', s => `${s.dose}g`)}
+        ${row('물', s => rangeTxt(Math.round(s.dose * s.ratioMin), Math.round(s.dose * s.ratioMax), v => v + 'g'))}
+        ${row('비율', s => `1:${rangeTxt(s.ratioMin, s.ratioMax)}`)}
+        ${row('분쇄(클릭)', s => rangeTxt(clicksDisp(s.clicksMin), clicksDisp(s.clicksMax)))}
+        ${row('분쇄(µm 추정)', s => rangeTxt(clicksToUm(s.clicksMin), clicksToUm(s.clicksMax)))}
+        ${row('물 온도', s => rangeTxt(s.tempMin, s.tempMax) + '°C')}
+        ${row('뜸 들이기', s => `${s.bloomWater}g, ${s.bloomTime}초`)}
+        ${row('뜸 후 붓기', s => `${s.pours}회`)}
+        ${row('총 추출 시간', s => rangeTxt(s.timeMin, s.timeMax, fmtTime))}
+        <tr><th>맛 방향</th>${S.map(([, s]) => `<td class="taste">${esc(s.taste)}</td>`).join('')}</tr>
+      </tbody>
+    </table></div>
+    ${state.stdUpgraded ? `<div class="hint good">표준을 추천값으로 바꿨어요 (예전보다 물이 조금 많고 다크는 덜 진해요). 예전 값은 편집 › '처음 표(진하게)'로 되돌릴 수 있어요.</div>` : ''}
+    <div class="hint">🧊 아이스: 표의 물 양 그대로, 얼음을 가득 채운 잔 위로 내려요 (미디엄 15g·물 233g으로 마셔 보고 농도가 적당했던 기준).</div>
+    <div class="hint">미디엄라이트·미디엄다크는 양옆 값의 평균으로 자동 계산돼요.<br>
+      가공방식 보정: ${Object.values(PROCESS).filter(p => p.note).map(p => `${p.label} ${p.temp ? p.temp + '°C' : ''}${p.clicks ? ' +' + p.clicks + '클릭' : ''}`).join(' · ')}</div>
+    <h2>표준으로 바로 추출</h2>
+    <div class="seg">${ROASTS.map(r => `<a class="btn btn-sm" href="#/brew/std/${r}">${ROAST_LABEL[r]}</a>`).join('')}</div>
+    <h2>추천 표준의 근거</h2>
+    <div class="card small">
+      <b>비율</b> — SCA 골든컵 기준은 물 1L당 원두 55g(≈1:18). 핸드드립은 보통 라이트 1:16~17, 미디엄 1:15~16, 다크 1:14~15에서 시작해요. 다크는 성분이 잘 녹아 나와 진하게(1:12~13) 내리면 쓴맛이 쉽게 강해져요.<br>
+      <b>온도</b> — 밝게 볶을수록 단단해서 뜨겁게(94~97°C), 진하게 볶을수록 쓴맛이 빨리 나와 낮게(86~90°C).<br>
+      <b>분쇄</b> — 코만단테로 V60은 보통 20~28클릭. 라이트는 곱게, 다크는 굵게.<br>
+      <b>뜸</b> — 원두의 2~2.7배 물로 30~45초. 밝은 로스팅일수록 길게.<br>
+      <span class="muted">진한 커피를 좋아하면 편집 › '처음 표(진하게)'를 쓰거나, 맛 평가에서 '연하다'를 고르면 비율을 진하게 맞춰 드려요.</span>
+    </div>
+    <h2>맛 보정 원리</h2>
+    <div class="card small">
+      <b>신맛·밍밍함</b> = 덜 추출 → 더 곱게(클릭 ↓) 또는 온도 ↑<br>
+      <b>쓴맛·떫음</b> = 과하게 추출 → 더 굵게(클릭 ↑) 또는 온도 ↓<br>
+      <b>연하다</b> → 물을 줄이기(비율 ↓) / <b>진하다</b> → 물을 늘리기(비율 ↑)<br>
+      <span class="muted">추출 후 맛 평가를 하면 이 원리대로 다음 레시피를 제안해요.</span>
+    </div>
+  `;
+}
+
+const STD_EDIT = [
+  ['dose', '원두(g)'], ['ratioMin', '비율 최소'], ['ratioMax', '비율 최대'], ['clicksMin', '분쇄 최소'], ['clicksMax', '분쇄 최대'],
+  ['tempMin', '온도 최소(°C)'], ['tempMax', '온도 최대(°C)'], ['bloomWater', '뜸 물(g)'], ['bloomTime', '뜸 시간(초)'], ['pours', '뜸 후 붓기(회)'],
+  ['timeMin', '시간 최소(분:초)'], ['timeMax', '시간 최대(분:초)'], ['taste', '맛 방향'],
+];
+function viewStdEdit() {
+  if (!view.std) view.std = structuredClone(state.standard);
+  return `
+    <h1><a href="#/standard" class="btn-ghost">‹</a>표준 레시피 편집</h1>
+    ${STD_ROASTS.map(r => `
+      <h2>${ROAST_LABEL[r]}</h2>
+      <div class="card">${STD_EDIT.map(([k, l]) => {
+        const v = view.std[r][k];
+        const disp = k.startsWith('clicks') ? clicksDisp(v) : k.startsWith('time') ? fmtTime(v) : v;
+        return `<div class="ed-row"><div class="lbl">${l}</div><input data-std="${r}" data-k="${k}" value="${esc(disp)}" style="width:${k === 'taste' ? '150px' : '90px'}"></div>`;
+      }).join('')}</div>`).join('')}
+    <h2>미리 만든 표준 불러오기</h2>
+    <div class="seg">${Object.entries(STANDARD_PRESETS).map(([k, p]) => `<button data-act="std-preset" data-v="${k}">${p.label}</button>`).join('')}</div>
+    <div class="muted small" style="margin-top:4px">불러온 뒤 저장을 눌러야 적용돼요.</div>
+    <div class="btns"><button class="btn-primary" data-act="std-save">저장</button></div>
+  `;
+}
+
+// ───────── 화면: 기록 ─────────
+
+function brewCard(x, ro) {
+  const bal = BAL.find(([v]) => v === x.balance)?.[1], str = STR.find(([v]) => v === x.strength)?.[1];
+  return `<div class="card">
+    <div class="row"><div class="grow"><b>${esc(x.beanName)}</b> <span class="muted small">${fmtDate(x.at)}</span></div>${x.rating ? `<span style="color:var(--accent)">${'★'.repeat(x.rating)}</span>` : ''}</div>
+    <div class="chips">${x.serve === 'ice' ? '<span class="chip">🧊 아이스</span>' : ''}${x.flaws?.length ? x.flaws.map(k => `<span class="chip flaw-chip">${esc(FLAW[k]?.label || k)}</span>`).join('') : `<span class="chip">${bal}</span><span class="chip">${str}</span>`}${x.time ? `<span class="chip">⏱ ${fmtTime(x.time)}</span>` : ''}${x.bloom != null ? `<span class="chip">뜸 ${BLOOM.find(([v]) => v === x.bloom)?.[1]}</span>` : ''}</div>
+    <div class="summary">${summary(x.recipe)}</div>
+    ${x.memo ? `<div class="summary">📝 ${esc(x.memo)}</div>` : ''}
+    ${x.applied ? `<div class="summary">→ 다음 레시피: ${esc(x.applied)}</div>` : ''}
+    ${ro ? '' : `<div style="text-align:right"><button class="btn-ghost small" data-act="brew-del" data-id="${x.id}">삭제</button></div>`}
+  </div>`;
+}
+function viewLog() {
+  const f = view.filter || '';
+  const list = state.brews.filter(x => !f || x.beanId === f || (f === 'std' && !x.beanId));
+  return `
+    <h1>📝 추출 기록</h1>
+    <select class="f" data-act="log-filter" style="margin-bottom:10px">
+      <option value="">전체 (${state.brews.length})</option>
+      <option value="std" ${f === 'std' ? 'selected' : ''}>표준 레시피</option>
+      ${state.beans.map(b => `<option value="${b.id}" ${f === b.id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}
+    </select>
+    ${list.length ? list.map(x => brewCard(x)).join('') : '<div class="empty">기록이 없어요.</div>'}
+  `;
+}
+
+// ───────── 화면: 설정 ─────────
+
+function viewSettings() {
+  return `
+    <h1>⚙️ 설정</h1>
+    <label class="f">그라인더</label>
+    <div class="seg">${Object.entries(GRINDERS).map(([k, g]) => `<button data-act="grinder" data-v="${k}" class="${state.settings.grinderId === k ? 'on' : ''}">${g.name}</button>`).join('')}</div>
+    <div class="muted small" style="margin-top:4px">클릭 수는 그라인더에 맞게 자동 환산돼요 (C40 1클릭 ≈ 30µm, Red Clix 1클릭 ≈ 15µm).</div>
+
+    <h2>분쇄도 보정 (µm)</h2>
+    <div class="card">
+      <div class="muted small">같은 그라인더도 0점·날 마모에 따라 같은 클릭이 다른 굵기가 돼요. 언스페셜티 '분쇄도 가이드' 같은 사진 분석으로 내 그라인더를 한 번 측정해 넣으면, µm 레시피를 내 클릭으로 정확히 바꿔 드려요. (측정 오차 ±50µm 정도)</div>
+      <div class="row" style="margin-top:10px">
+        <input class="f" id="calib-clicks" inputmode="decimal" placeholder="클릭" value="${state.settings.calib ? clicksDisp(state.settings.calib.clicks) : ''}" style="flex:1">
+        <span class="muted">클릭 =</span>
+        <input class="f" id="calib-um" inputmode="numeric" placeholder="µm" value="${state.settings.calib ? state.settings.calib.micron : ''}" style="flex:1">
+        <span class="muted">µm</span>
+      </div>
+      <div class="summary">현재: 1클릭 ≈ ${r1(umPerClick() * grinder().micron / 30)}µm ${state.settings.calib ? '(측정값으로 보정됨)' : '(기본값)'}</div>
+      <div class="btns"><button data-act="calib-reset">기본값으로</button><button class="btn-primary" data-act="calib-save">보정 저장</button></div>
+    </div>
+
+    <h2>계정</h2>
+    <div class="card">${accountPanel()}</div>
+
+    <h2>백업·복원</h2>
+    <div class="card">
+      <div class="muted small">원두·레시피·기록을 텍스트로 복사해 메모앱이나 카톡에 보관하고, 복원할 때 붙여넣으세요.</div>
+      <div class="btns"><button data-act="backup-copy">백업 복사</button><button data-act="restore-open">복원</button></div>
+      ${view.restore ? `<textarea class="f" id="restore-text" placeholder="백업 텍스트 붙여넣기" style="margin-top:10px"></textarea>
+        <div class="btns"><button class="btn-primary" data-act="restore-do">복원 실행 (현재 데이터 덮어씀)</button></div>` : ''}
+      ${view.backup ? `<textarea class="f" readonly style="margin-top:10px" id="backup-text">${esc(view.backup)}</textarea>` : ''}
+    </div>
+
+    <h2>데이터</h2>
+    <div class="card small">원두 ${state.beans.length}개 · 기록 ${state.brews.length}개
+      <div class="btns"><button class="btn-danger" data-act="reset-all">모든 데이터 초기화</button></div>
+    </div>
+    <div class="muted small" style="text-align:center;margin-top:20px">내 커피 레시피 v${APP_VERSION}</div>
+  `;
+}
+
+// ───────── 원두 생성 ─────────
+
+// 표준(로스팅·가공) 시작점 + 권장 µm 가 있으면 분쇄만 그 값으로
+function startRecipe(f) {
+  const r = recipeFromStd(f.roast, f.process);
+  if (+f.um > 0) r.clicks = clamp(umToClicks(+f.um), FIELD.clicks.min, FIELD.clicks.max);
+  return r;
+}
+function newBean(f) {
+  const b = {
+    id: uid(), created: Date.now(), archived: false,
+    name: f.name, roaster: f.roaster, origin: f.origin, process: f.process, roast: f.roast, roastKnown: f.roastKnown !== false,
+    roastDate: f.roastDate, notes: f.notes,
+    recipe: startRecipe(f), history: [],
+  };
+  b.start = { at: b.created, recipe: { ...b.recipe }, label: startLabel(f) };
+  state.beans.unshift(b);
+  return b;
+}
+function startLabel(f) {
+  const p = PROCESS[f.process];
+  return `표준 ${ROAST_LABEL[f.roast]}${f.process && f.process !== 'washed' ? '·' + p.label : ''}${+f.um > 0 ? ` · 분쇄 ${+f.um}µm 기준` : ''}`;
+}
+
+// ───────── 로그인·서버 동기화 ─────────
+// 데이터는 이 기기(localStorage)에 먼저 저장하고, 몇 초 뒤 서버(대한님 구글 시트)와 맞춘다.
+// 맞추는 법: 서버 것을 받아 항목별로 늦게 고친 쪽(mt)을 골라 합친 뒤 올린다. 그 사이 다른 기기가 먼저 올렸으면(conflict) 다시 받아 합친다.
+
+let auth = (() => { try { return JSON.parse(localStorage.getItem(AUTH_KEY)) || null; } catch (e) { return null; } })();
+const saveAuth = () => auth ? localStorage.setItem(AUTH_KEY, JSON.stringify(auth)) : localStorage.removeItem(AUTH_KEY);
+let syncInfo = (() => { try { return JSON.parse(localStorage.getItem(SYNC_KEY)) || {}; } catch (e) { return {}; } })();
+let syncBusy = false, syncAgain = false, syncTimer = null;
+const saveSyncInfo = () => localStorage.setItem(SYNC_KEY, JSON.stringify(syncInfo));
+
+function scheduleSync() {
+  if (!auth) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => runSync(), 3000);
+}
+function mergeStates(a, b) {
+  const deleted = { ...(b.deleted || {}) };
+  for (const [k, t] of Object.entries(a.deleted || {})) deleted[k] = Math.max(deleted[k] || 0, t);
+  const cut = Date.now() - 90 * 86400000;   // 90일 지난 삭제 표시는 정리
+  for (const k of Object.keys(deleted)) if (deleted[k] < cut) delete deleted[k];
+  const cfg = (b.cfgAt || 0) > (a.cfgAt || 0) ? b : a;
+  const out = { ...defaultState(), ...a, settings: cfg.settings, standard: cfg.standard, stdVersion: cfg.stdVersion, cfgAt: cfg.cfgAt, deleted };
+  for (const k of KINDS) {
+    const m = new Map();
+    for (const x of b[k] || []) m.set(x.id, x);
+    for (const x of a[k] || []) { const y = m.get(x.id); if (!y || (x.mt || 0) >= (y.mt || 0)) m.set(x.id, x); }
+    out[k] = [...m.values()].filter(x => !(deleted[`${k}:${x.id}`] >= (x.mt || 0)));
+  }
+  out.beans.sort((x, y) => (y.created || 0) - (x.created || 0));
+  out.brews.sort((x, y) => y.at - x.at);
+  out.notes.sort((x, y) => (y.at || 0) - (x.at || 0));
+  return out;
+}
+const dataJson = s => JSON.stringify([s.beans, s.brews, s.notes || [], s.deleted || {}, s.settings, s.standard, s.cfgAt || 0]);
+
+function fmtDT(ts) { const d = new Date(ts); return `${localDate(d)} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; }
+// 시트에서 사람이 보는 탭 (앱은 복원할 때 _data 탭만 읽음)
+function sheetTables() {
+  const label = (arr, v) => arr.find(([k]) => k === v)?.[1] ?? '';
+  const beans = [['이름', '로스터리', '산지·품종', '가공', '로스팅', '로스팅 정보', '로스팅일', '향미 노트', '원두(g)', '물(g)', '비율', '분쇄(클릭)', '분쇄(µm)', '온도(°C)', '뜸 물(g)', '뜸 시간(초)', '뜸 후 붓기', '목표 시간', '아이스 물(g)', '아이스 비율', '추출 횟수', '평균 별점', '상태']];
+  for (const b of state.beans) {
+    const r = b.recipe, st = beanStats(b.id);
+    beans.push([b.name, b.roaster || '', b.origin || '', PROCESS[b.process]?.label || '', ROAST_LABEL[b.roast], b.roastKnown === false ? '추정' : '표기', b.roastDate || '', b.notes || '',
+      r.dose, water(r), `1:${r.ratio}`, clicksDisp(r.clicks), clicksToUm(r.clicks), r.temp, r.bloomWater, r.bloomTime, r.pours, `${fmtTime(r.timeMin)}~${fmtTime(r.timeMax)}`,
+      water(beanRecipe(b, 'ice')), `1:${beanRecipe(b, 'ice').ratio}`, st.count, st.avg ?? '', b.archived ? '다 마심' : '사용 중']);
+  }
+  const brews = [['일시', '구분', '원두', '로스팅', '원두(g)', '물(g)', '비율', '분쇄(클릭)', '온도(°C)', '실제 시간', '맛 밸런스', '농도', '뜸 부풀기', '별점', '메모', '다음 레시피 변경', '아쉬운 맛']];
+  for (const x of state.brews) {
+    const r = x.recipe;
+    brews.push([fmtDT(x.at), x.serve === 'ice' ? '아이스' : '핫', x.beanName, ROAST_LABEL[x.roast] || '', r.dose, water(r), `1:${r.ratio}`, clicksDisp(r.clicks), r.temp, x.time ? fmtTime(x.time) : '',
+      label(BAL, x.balance), label(STR, x.strength), x.bloom != null ? label(BLOOM, x.bloom) : '', x.rating || '', x.memo || '', x.applied || '', flawText(x.flaws || [])]);
+  }
+  const hist = [['일시', '원두', '구분', '변경 내용', '바뀐 뒤 레시피']];
+  state.beans.flatMap(b => {
+    const st = beanStart(b);
+    return [{ at: st.at, name: b.name, text: `시작 · ${st.label}${st.guess ? ' (지금 표준 기준 계산값)' : ''}`, recipe: st.recipe },
+      ...b.history.map(h => ({ ...h, name: b.name }))];
+  }).sort((a, b) => b.at - a.at)
+    .forEach(h => hist.push([fmtDT(h.at), h.name, h.serve === 'ice' ? '아이스' : '핫', h.text, h.recipe ? summary(h.recipe) : '']));
+  const notes = [['일시', '커피 이름', '지역', '고도', '로스팅', '가공', '카페·로스터리', '가격', '판매처 컵노트', '느낀 판매처 노트', '분쇄 향', '추출 향', '마시며 느낀 노트', '뜨거울 때', '따뜻할 때', '식었을 때', '향 강도', '산미', '단맛', '바디', '입맛', '총평', '공유']];
+  for (const n of state.notes || []) {
+    const hit = Object.entries(n.providedHit || {}).filter(([, v]) => v === 1).map(([w]) => w).join(', ');
+    notes.push([fmtDT(n.at), n.beanName, n.region || '', n.altitude || '', ROAST_LABEL[n.roast] || '', PROCESS[n.process]?.label || '', n.cafe || '', n.price || '', n.providedText || '', hit,
+      (n.fragrance || []).join(', '), (n.aroma || []).join(', '), (n.mine || []).join(', '), n.temps?.hot || '', n.temps?.warm || '', n.temps?.cool || '',
+      n.scores?.aroma || '', n.scores?.acidity || '', n.scores?.sweet || '', n.scores?.body || '', FIT.find(([k]) => k === n.fit)?.[1] || '', n.memo || '', n.shared ? '공유' : '']);
+  }
+  return { '원두': beans, '추출기록': brews, '레시피이력': hist, '컵노트': notes };
+}
+async function runSync() {
+  if (!auth) return;
+  if (syncBusy) { syncAgain = true; return; }
+  syncBusy = true; syncInfo.status = '동기화 중…'; refreshSyncPanel();
+  let changed = false;
+  try {
+    for (let i = 0; i < 3; i++) {
+      const r = await Api.call('pull', { token: auth.token });
+      if (r.user && r.user.nickname !== auth.nickname) { auth = { ...auth, ...r.user }; saveAuth(); }
+      const merged = r.state ? mergeStates(state, upgradeStandard(r.state)) : state;
+      if (dataJson(merged) !== dataJson(state)) { state = merged; save(false); resetSnap(); changed = true; }
+      if (r.state && dataJson(state) === dataJson(r.state)) break;   // 서버와 같으면 올릴 것 없음
+      try { await Api.call('push', { token: auth.token, base: r.updatedAt, state, tables: sheetTables() }); break; }
+      catch (e) { if (e.code === 'conflict' && i < 2) continue; throw e; }
+    }
+    syncInfo.lastSync = Date.now(); syncInfo.error = '';
+    if (changed) rerender();
+  } catch (e) {
+    console.error(e);
+    if (e.code === 'auth') { auth = null; saveAuth(); toast(e.message); render(); }
+    syncInfo.error = String(e.message || e).slice(0, 160);
+  } finally {
+    syncInfo.status = ''; syncBusy = false; saveSyncInfo(); refreshSyncPanel();
+    if (syncAgain) { syncAgain = false; runSync(); }
+  }
+}
+function accountPanel() {
+  return `
+    <div class="row"><div class="grow"><b>${esc(auth.nickname)}</b> <span class="muted small">${esc(auth.loginId)}</span></div></div>
+    <div class="summary" id="sync-status">${syncStatusText()}</div>
+    <div class="btns">
+      <button data-act="g-sync">지금 동기화</button>
+      <button data-act="nick-change">닉네임 변경</button>
+    </div>
+    <div class="btns">
+      <button data-act="pw-change">비밀번호 변경</button>
+      <button data-act="logout">로그아웃</button>
+    </div>
+    <div class="muted small" style="margin-top:8px">원두·기록은 서버에 자동 저장돼요. 폰 앱과 웹페이지에서 같은 아이디로 로그인하면 같은 데이터를 써요.</div>`;
+}
+function syncStatusText() {
+  if (syncInfo.status) return syncInfo.status;
+  if (syncInfo.error) return `⚠️ 저장 실패: ${esc(syncInfo.error)} (이 기기에는 저장돼 있어요)`;
+  return syncInfo.lastSync ? `마지막 동기화 ${fmtDT(syncInfo.lastSync)}` : '아직 동기화 전';
+}
+function refreshSyncPanel() { const el = $('#sync-status'); if (el) el.innerHTML = syncStatusText(); }
+
+// ───────── 화면: 로그인 ─────────
+
+function viewLogin() {
+  if (!view.login) view.login = { mode: 'login', loginId: '', password: '', password2: '', nickname: '', server: '' };
+  const f = view.login, su = f.mode === 'signup';
+  const hasData = state.beans.length + state.brews.length > 0;
+  return `
+    <div class="login">
+      <div class="login-logo">☕</div>
+      <h1 style="justify-content:center">내 커피 레시피</h1>
+      <div class="seg">
+        <button data-act="login-mode" data-v="login" class="${!su ? 'on' : ''}">로그인</button>
+        <button data-act="login-mode" data-v="signup" class="${su ? 'on' : ''}">회원가입</button>
+      </div>
+      ${Api.url() ? '' : `<label class="f">서버 주소 <span class="muted">(처음 한 번)</span></label>
+        <input class="f" data-login="server" value="${esc(f.server)}" placeholder="https://script.google.com/macros/s/…/exec">`}
+      <label class="f">아이디</label>
+      <input class="f" data-login="loginId" value="${esc(f.loginId)}" autocomplete="username" autocapitalize="off" placeholder="${su ? '영문 소문자·숫자·_ 3~20자' : ''}">
+      <label class="f">비밀번호</label>
+      <input class="f" type="password" data-login="password" value="${esc(f.password)}" autocomplete="${su ? 'new-password' : 'current-password'}" placeholder="${su ? '6자 이상' : ''}">
+      ${su ? `<label class="f">비밀번호 확인</label>
+      <input class="f" type="password" data-login="password2" value="${esc(f.password2)}" autocomplete="new-password">
+      <label class="f">닉네임 <span class="muted">(공유 페이지에 보이는 이름)</span></label>
+      <input class="f" data-login="nickname" value="${esc(f.nickname)}" maxlength="12" placeholder="예: 핸드드립초보">` : ''}
+      <div class="btns"><button class="btn-primary" data-act="login-do" ${f.busy ? 'disabled' : ''}>${f.busy ? '잠시만요…' : su ? '가입하고 시작' : '로그인'}</button></div>
+      ${hasData ? `<div class="hint">이 기기에 있던 원두 ${state.beans.length}개·기록 ${state.brews.length}개는 로그인한 계정으로 합쳐져요.</div>` : ''}
+      <div class="muted small" style="text-align:center;margin-top:14px">로그인하면 원두·레시피·기록이 서버에 저장돼 폰 앱과 웹에서 같이 쓸 수 있어요.</div>
+    </div>`;
+}
+async function doLogin() {
+  const f = view.login, su = f.mode === 'signup';
+  if (!Api.url()) {
+    if (!Api.isScriptUrl(f.server)) { toast('서버 주소(https://script.google.com/macros/s/…/exec)를 붙여넣으세요'); return; }
+    try { await Api.ping(f.server.trim()); } catch (e) { toast(String(e.message || '서버에 연결할 수 없어요')); return; }
+    Api.setUrl(f.server);
+  }
+  if (!f.loginId.trim() || !f.password) { toast('아이디와 비밀번호를 입력하세요'); return; }
+  if (su && f.password !== f.password2) { toast('비밀번호 확인이 달라요'); return; }
+  if (su && !f.nickname.trim()) { toast('닉네임을 입력하세요'); return; }
+  f.busy = true; rerender();
+  try {
+    const r = await Api.call(su ? 'signup' : 'login', { loginId: f.loginId.trim(), password: f.password, nickname: f.nickname.trim() });
+    auth = { token: r.token, ...r.user }; saveAuth();
+    syncInfo = {}; saveSyncInfo();
+    view = {}; toast(`${r.user.nickname}님 반가워요`);
+    go('/', true); render();
+    runSync();
+  } catch (e) {
+    f.busy = false; rerender(); toast(String(e.message || e).slice(0, 90));
+  }
+}
+async function logout() {
+  if (!confirm('로그아웃할까요? 이 기기의 데이터는 지워지고, 다시 로그인하면 서버에서 불러와요.')) return;
+  await runSync();
+  if (syncInfo.error && !confirm('서버 저장에 실패했어요. 그래도 로그아웃하면 저장 안 된 변경은 사라져요. 계속할까요?')) return;
+  auth = null; saveAuth();
+  state = defaultState(); save(false); resetSnap();
+  syncInfo = {}; saveSyncInfo(); sharedCache = null;
+  view = {}; go('/', true); render();
+}
+
+// ───────── 화면: 공유 ─────────
+// 다른 사용자가 공유를 켠 원두(레시피·이력·추출 기록)와 컵노트. 들어올 때 한 번 받아 두고 '새로고침'으로 다시 받는다.
+
+let sharedCache = null, sharedBusy = false;
+async function loadShared(force) {
+  if (sharedBusy || (sharedCache && !force)) return;
+  sharedBusy = true;
+  try { const r = await Api.call('shared', { token: auth.token }); sharedCache = { at: Date.now(), items: r.items }; }
+  catch (e) { toast(String(e.message || e).slice(0, 90)); if (!sharedCache) sharedCache = { at: 0, items: [], error: true }; }
+  finally { sharedBusy = false; if (location.hash.startsWith('#/share')) rerender(); }
+}
+const sharedItem = (kind, owner, id) => sharedCache?.items.find(x => x.kind === kind && x.owner === owner && x.id === id);
+function sharedBeanStats(brews) {
+  const rated = brews.filter(x => x.rating);
+  return { count: brews.length, avg: rated.length ? r1(rated.reduce((a, x) => a + x.rating, 0) / rated.length) : null };
+}
+function viewShare() {
+  if (!sharedCache) { loadShared(); return `<h1>🌍 공유</h1><div class="empty">불러오는 중…</div>`; }
+  const kind = view.shareKind || 'bean', who = view.shareWho || 'all';
+  const items = sharedCache.items.filter(x => x.kind === kind && (who === 'all' || (who === 'mine') === x.mine));
+  const q = (view.shareQ || '').trim().toLowerCase();
+  const list = q ? items.filter(x => JSON.stringify(x.data.bean || x.data.note || {}).toLowerCase().includes(q) || x.nickname.toLowerCase().includes(q)) : items;
+  return `
+    <h1><span class="grow">🌍 공유</span><button class="btn-sm" data-act="share-reload">${sharedBusy ? '…' : '새로고침'}</button></h1>
+    <div class="seg">
+      <button data-act="share-kind" data-v="bean" class="${kind === 'bean' ? 'on' : ''}">🫘 원두 레시피</button>
+      <button data-act="share-kind" data-v="note" class="${kind === 'note' ? 'on' : ''}">📓 컵노트</button>
+    </div>
+    <div class="row" style="margin:10px 0">
+      <input class="f grow" data-share="q" value="${esc(view.shareQ || '')}" placeholder="원두·로스터리·향미·닉네임 검색" style="margin:0">
+      <select class="f" data-act="share-who" style="width:auto;margin:0">
+        <option value="all" ${who === 'all' ? 'selected' : ''}>모두</option>
+        <option value="others" ${who === 'others' ? 'selected' : ''}>다른 사람</option>
+        <option value="mine" ${who === 'mine' ? 'selected' : ''}>내 공유</option>
+      </select>
+    </div>
+    ${list.length ? list.map(x => kind === 'bean' ? sharedBeanCard(x) : sharedNoteCard(x)).join('')
+      : `<div class="empty">${sharedCache.error ? '불러오지 못했어요. 새로고침을 눌러 보세요.' : kind === 'bean' ? '공유된 원두가 아직 없어요.<br><span class="small">내 원두 상세 › 🌍 공유에서 올릴 수 있어요.</span>' : '공유된 컵노트가 아직 없어요.'}</div>`}
+    ${sharedCache.at ? `<div class="muted small" style="text-align:center">${fmtDT(sharedCache.at)} 기준</div>` : ''}
+  `;
+}
+function sharedBeanCard(x) {
+  const b = x.data.bean, st = sharedBeanStats(x.data.brews || []);
+  return `<div class="card tap" data-act="open-shared" data-kind="bean" data-owner="${esc(x.owner)}" data-id="${esc(x.id)}">
+    <div class="row"><div class="grow title">${esc(b.name)}</div><span class="muted small">${x.mine ? '내 공유' : esc(x.nickname)}</span></div>
+    <div class="muted small">${esc([b.roaster, b.origin].filter(Boolean).join(' · '))}</div>
+    <div class="chips">
+      <span class="chip r-${b.roast}">${roastLabel(b)}</span>
+      <span class="chip">${PROCESS[b.process]?.label || ''}</span>
+      <span class="chip">추출 ${st.count}회</span>
+      ${st.avg ? `<span class="chip">★ ${st.avg}</span>` : ''}
+      ${b.history?.length ? `<span class="chip">레시피 수정 ${b.history.length}번</span>` : ''}
+    </div>
+    ${b.notes ? `<div class="summary">향미: ${esc(b.notes)}</div>` : ''}
+    <div class="summary">${summary(b.recipe)}</div>
+  </div>`;
+}
+function sharedNoteCard(x) {
+  const n = x.data.note;
+  return `<div class="card tap" data-act="open-shared" data-kind="note" data-owner="${esc(x.owner)}" data-id="${esc(x.id)}">
+    <div class="row"><div class="grow title">${esc(n.beanName || '컵노트')}</div><span class="muted small">${x.mine ? '내 공유' : esc(x.nickname)}</span></div>
+    ${cupNoteSummary(n)}
+  </div>`;
+}
+function viewShared(kind, owner, id) {
+  if (!sharedCache) { loadShared(); return `<div class="empty">불러오는 중…</div>`; }
+  const x = sharedItem(kind, owner, id);
+  if (!x) return `<h1><a href="#/share" class="btn-ghost">‹</a>공유</h1><div class="empty">공유가 내려갔거나 찾을 수 없어요.</div>`;
+  if (kind === 'note') return viewSharedNote(x);
+  const b = x.data.bean, brews = x.data.brews || [], st = sharedBeanStats(brews), r = b.recipe;
+  return `
+    <h1><a href="#/share" class="btn-ghost">‹</a><span class="grow">${esc(b.name)}</span></h1>
+    <div class="muted small">🌍 ${x.mine ? '내가 공유한 원두' : `${esc(x.nickname)}님의 원두`}</div>
+    <div class="card">
+      <div class="chips">
+        <span class="chip r-${b.roast}">${roastLabel(b)}</span>
+        <span class="chip">${PROCESS[b.process]?.label || ''}</span>
+        ${b.roaster ? `<span class="chip">${esc(b.roaster)}</span>` : ''}
+        ${b.origin ? `<span class="chip">${esc(b.origin)}</span>` : ''}
+        ${b.roastDate ? `<span class="chip">로스팅 ${esc(b.roastDate)}</span>` : ''}
+      </div>
+      ${b.notes ? `<div class="summary">향미 노트: ${esc(b.notes)}</div>` : ''}
+      <div class="summary">추출 ${st.count}회${st.avg ? ` · 평균 ★ ${st.avg}` : ''}</div>
+    </div>
+    <h2>지금 레시피</h2>
+    <div class="stats">
+      <div class="stat"><b>${r.dose}g</b><span>원두</span></div>
+      <div class="stat"><b>${water(r)}g</b><span>물 (1:${r.ratio})</span></div>
+      <div class="stat"><b>${clicksDisp(r.clicks)}</b><span>클릭 ≈${clicksToUm(r.clicks)}µm</span></div>
+      <div class="stat"><b>${r.temp}°</b><span>물 온도</span></div>
+    </div>
+    <div class="card small">뜸 ${r.bloomWater}g · ${r.bloomTime}초 → ${r.pours}회 나눠 붓기 · 목표 ${fmtTime(r.timeMin)}~${fmtTime(r.timeMax)}
+      ${b.iceRecipe ? `<div class="summary">🧊 아이스: ${summary(b.iceRecipe)}</div>` : ''}
+      <div class="summary">분쇄는 내 그라인더(${esc(grinder().name)}) 클릭으로 바꿔 보여 드려요. 공유한 분의 그라인더 0점과 다를 수 있으니 µm 값을 함께 참고하세요.</div>
+    </div>
+    ${x.mine ? '' : `<button class="btn-primary btn-block" data-act="shared-import" data-owner="${esc(x.owner)}" data-id="${esc(x.id)}">내 원두로 가져오기</button>`}
+    <h2>레시피 변경 이력</h2>
+    <div class="card">${historyHtml(b, { ro: true, brews })}</div>
+    <h2>추출 기록</h2>
+    ${brews.length ? brews.map(y => brewCard(y, true)).join('') : '<div class="muted small">추출 기록이 없어요.</div>'}
+  `;
+}
+function importShared(owner, id) {
+  const x = sharedItem('bean', owner, id);
+  if (!x) return;
+  const s = x.data.bean;
+  const b = newBean({ name: s.name, roaster: s.roaster || '', origin: s.origin || '', process: s.process || 'washed', roast: s.roast, roastKnown: s.roastKnown !== false, roastDate: '', notes: s.notes || '' });
+  b.recipe = { ...s.recipe };
+  if (s.iceRecipe) b.iceRecipe = { ...s.iceRecipe };
+  b.start = { at: b.created, recipe: { ...s.recipe }, label: `${x.nickname}님 공유 레시피` };
+  b.from = { nickname: x.nickname, id: s.id };
+  save(); toast('내 원두로 가져왔어요. 로스팅 날짜를 넣어 주세요'); go('/bean/' + b.id);
+}
+
+// ───────── 컵노트 ─────────
+// 참고: 안스타 '커피 이것만 알고 드신다면…'(기록 양식·향 맡는 순서·온도), '스페셜티 커피 이름 읽는 방법'(향미 단어)
+// 순서: 커피 정보(풀네임·지역·고도·로스팅·판매처 노트·가격·잔) → 분쇄 향 → 추출 향 → 마시며 느낀 노트(온도별) → 판매처 노트 대조 → 내 입맛·총평
+
+// 향미 단어: 영상에 나온 단어를 계열별로 묶음 (목록 밖 단어도 직접 추가 가능 — '찌개 맛이면 찌개')
+const FLAVOR_GROUPS = [
+  { k: 'floral', label: '꽃',        color: '#c77dba', words: ['자스민', '베르가못', '플로럴', '장미', '홍차'] },
+  { k: 'berry',  label: '베리',      color: '#c2415b', words: ['크랜베리', '라즈베리', '산딸기', '블루베리', '딸기'] },
+  { k: 'fruit',  label: '핵과·과일', color: '#e0814a', words: ['복숭아', '살구', '자두', '체리', '레드 애플', '청사과'] },
+  { k: 'tropic', label: '열대과일',  color: '#e3a92b', words: ['망고', '리치', '파파야', '파인애플', '패션프루트'] },
+  { k: 'citrus', label: '시트러스·허브', color: '#b5b829', words: ['레몬', '라임', '오렌지', '자몽', '레몬그라스', '허브'] },
+  { k: 'wine',   label: '포도·와인', color: '#7d3c6b', words: ['포도', '적포도', '건포도', '레드 와인', '샴페인', '머스캣'] },
+  { k: 'sweet',  label: '단맛',      color: '#c98a3c', words: ['꿀', '황설탕', '캐러멜', '시럽', '메이플'] },
+  { k: 'nut',    label: '견과·고소', color: '#a2774a', words: ['아몬드', '헤이즐넛', '마카다미아', '피칸', '땅콩', '구수함'] },
+  { k: 'choco',  label: '초콜릿',    color: '#6b4226', words: ['밀크 초콜릿', '다크 초콜릿', '카카오', '카카오닙스'] },
+  { k: 'ferment',label: '발효·알코올', color: '#8a5aa8', words: ['발효취', '펑키', '와이니', '럼', '브랜디', '위스키'] },
+  { k: 'spice',  label: '향신료·흙', color: '#8c6d3f', words: ['시나몬', '정향', '후추', '얼시(흙향)', '담배'] },
+  { k: 'roast',  label: '로스티',    color: '#4a3a30', words: ['불맛', '스모키', '토스트', '감칠맛'] },
+  { k: 'flavored', label: '가향',    color: '#e06aa0', words: ['버블껌', '누텔라', '웰치스'] },
+];
+const WORD_GROUP = Object.fromEntries(FLAVOR_GROUPS.flatMap(g => g.words.map(w => [w, g])));
+const NOTE_FIELDS = [
+  { k: 'fragrance', label: '분쇄 향', sub: '프래그런스 · 막 갈았을 때. 향이 가장 강해요' },
+  { k: 'aroma',     label: '추출 향', sub: '아로마 · 마시기 전 코로. 분쇄 향보다 약해요' },
+  { k: 'mine',      label: '마시며 느낀 노트', sub: '입안의 향미 · 판매처 노트와 달라도 괜찮아요' },
+];
+const NOTE_TEMPS = [
+  { k: 'hot',  label: '뜨거울 때', t: '~65°C', min: 0 },
+  { k: 'warm', label: '따뜻할 때', t: '~55°C', min: 10 },
+  { k: 'cool', label: '식었을 때', t: '~45°C', min: 20 },
+];
+const NOTE_SCORES = [
+  { k: 'aroma', label: '향 강도' }, { k: 'acidity', label: '산미' }, { k: 'sweet', label: '단맛' }, { k: 'body', label: '바디(무게감)' },
+];
+const CUP_OPTS = {
+  material: { label: '재질', v: ['도자기', '유리', '센서리 잔', '머그', '종이컵'] },
+  rim:      { label: '림',   v: ['얇은 림', '두꺼운 림', '퍼진 림', '모인 림'] },
+  weight:   { label: '무게', v: ['가벼움', '무거움'] },
+};
+const FIT = [['good', '😋 내 입맛'], ['ok', '🙂 괜찮음'], ['bad', '🤔 내 입맛은 아님']];
+const splitWords = s => [...new Set(String(s || '').split(/[,，、·\/\n]+/).map(x => x.trim()).filter(Boolean))];
+const wordChip = (w, extra = '') => { const g = WORD_GROUP[w]; return `<span class="chip wchip"${g ? ` style="--wc:${g.color}"` : ''}${extra}>${esc(w)}</span>`; };
+
+function newNoteDraft(bean) {
+  return {
+    id: null, beanId: bean?.id || null, beanName: bean?.name || '', region: bean?.origin || '', altitude: '', roast: bean?.roast || '',
+    process: bean?.process || '', cafe: bean?.roaster || '', providedText: bean?.notes || '', providedHit: {}, price: '', serve: state.settings.serve === 'ice' ? 'ice' : 'hot',
+    cup: { material: '', rim: '', weight: '', color: '' }, fragrance: [], aroma: [], mine: [], temps: { hot: '', warm: '', cool: '' },
+    scores: {}, fit: '', memo: '', shared: false, servedAt: 0, field: 'fragrance',
+  };
+}
+function noteTasted(n) { return [...new Set([...(n.fragrance || []), ...(n.aroma || []), ...(n.mine || [])])]; }
+// 내 컵노트 전체에서 자주 나온 향미 계열 = 내 취향
+function tasteProfile(notes) {
+  const cnt = {};
+  notes.filter(n => n.fit !== 'bad').forEach(n => noteTasted(n).forEach(w => { const g = WORD_GROUP[w]; if (g) cnt[g.k] = (cnt[g.k] || 0) + 1; }));
+  return FLAVOR_GROUPS.filter(g => cnt[g.k]).map(g => ({ g, n: cnt[g.k] })).sort((a, b) => b.n - a.n);
+}
+
+function cupNoteSummary(n) {
+  const words = noteTasted(n);
+  return `<div class="chips">
+      ${n.roast ? `<span class="chip r-${n.roast}">${ROAST_LABEL[n.roast]}</span>` : ''}
+      ${n.serve === 'ice' ? '<span class="chip">🧊 아이스</span>' : ''}
+      ${words.slice(0, 6).map(w => wordChip(w)).join('')}${words.length > 6 ? `<span class="chip">+${words.length - 6}</span>` : ''}
+    </div>
+    <div class="summary">${fmtDate(n.at)}${n.cafe ? ` · ${esc(n.cafe)}` : ''}${n.fit ? ` · ${FIT.find(([k]) => k === n.fit)?.[1]}` : ''}</div>
+    ${n.memo ? `<div class="summary">${esc(n.memo.length > 70 ? n.memo.slice(0, 70) + '…' : n.memo)}</div>` : ''}`;
+}
+
+function viewNotes() {
+  const notes = state.notes || [];
+  const prof = tasteProfile(notes);
+  const total = prof.reduce((a, x) => a + x.n, 0);
+  return `
+    <h1><span class="grow">📓 컵노트</span></h1>
+    <div class="muted small">커피에서 느낀 향·맛을 내 말로 적어 두는 노트예요. 좋았던 노트를 기억해 두면 다음 커피를 고를 때 실패가 줄어요.</div>
+    ${prof.length ? `<h2>내 취향 (노트에 자주 적은 계열)</h2>
+      <div class="card"><div class="taste-bar">${prof.map(({ g, n }) => `<i style="flex:${n};background:${g.color}" title="${esc(g.label)}"></i>`).join('')}</div>
+      <div class="chips">${prof.slice(0, 5).map(({ g, n }) => `<span class="chip wchip" style="--wc:${g.color}">${esc(g.label)} ${Math.round(n / total * 100)}%</span>`).join('')}</div>
+      <div class="muted small" style="margin-top:6px">'내 입맛은 아님'으로 적은 노트는 빼고 셌어요.</div></div>` : ''}
+    <h2>내 노트 (${notes.length})</h2>
+    ${notes.length ? notes.map(n => `<div class="card tap" data-act="open-note" data-id="${n.id}">
+        <div class="row"><div class="grow title">${esc(n.beanName || '이름 없는 커피')}</div>${n.shared ? '<span class="chip">🌍 공유</span>' : ''}</div>
+        ${cupNoteSummary(n)}</div>`).join('')
+      : `<div class="card empty">아직 컵노트가 없어요.<br><span class="small">카페에서 마신 커피도, 집에서 내린 커피도 적을 수 있어요.</span></div>`}
+    <a class="btn fab" href="#/note/new" style="display:flex;align-items:center;justify-content:center">+</a>
+  `;
+}
+
+// 상세 (내 노트·공유 노트 공용)
+function noteDetailHtml(n, ro) {
+  const provided = splitWords(n.providedText);
+  const hit = n.providedHit || {};
+  const cup = [n.cup?.material, n.cup?.color, n.cup?.weight, n.cup?.rim].filter(Boolean).join(' · ');
+  const info = [
+    ['지역·산지', n.region], ['고도', n.altitude && `${n.altitude}${/m$/i.test(n.altitude) ? '' : 'm'}`], ['로스팅', n.roast && ROAST_LABEL[n.roast]],
+    ['가공', n.process && PROCESS[n.process]?.label], ['카페·로스터리', n.cafe], ['가격', n.price], ['마신 잔', cup], ['', n.serve === 'ice' ? '🧊 아이스' : '☕ 핫'],
+  ].filter(([, v]) => v);
+  const scores = NOTE_SCORES.filter(s => n.scores?.[s.k]);
+  return `
+    <div class="card">
+      <div class="info-grid">${info.map(([k, v]) => `<span class="muted">${k}</span><span>${esc(v)}</span>`).join('')}</div>
+      ${provided.length ? `<div class="summary" style="margin-top:10px">판매처 컵노트</div>
+        <div class="chips">${provided.map(w => `<span class="chip wchip hit-${hit[w] === 1 ? 'y' : hit[w] === 0 ? 'n' : 'u'}"${WORD_GROUP[w] ? ` style="--wc:${WORD_GROUP[w].color}"` : ''}>${hit[w] === 1 ? '✓ ' : hit[w] === 0 ? '✗ ' : ''}${esc(w)}</span>`).join('')}</div>` : ''}
+    </div>
+    ${NOTE_FIELDS.filter(f => n[f.k]?.length).map(f => `<h2>${f.label}</h2><div class="chips">${n[f.k].map(w => wordChip(w)).join('')}</div>`).join('')}
+    ${NOTE_TEMPS.some(t => n.temps?.[t.k]) ? `<h2>온도에 따라</h2><div class="card"><ol class="timeline">${NOTE_TEMPS.filter(t => n.temps?.[t.k]).map(t => `<li><div class="tl-head"><b>${t.label}</b><span class="muted small">${t.t}</span></div><div class="tl-text">${esc(n.temps[t.k])}</div></li>`).join('')}</ol></div>` : ''}
+    ${scores.length ? `<h2>강도</h2><div class="card">${scores.map(s => `<div class="score-row"><span>${s.label}</span><span class="dots">${[1, 2, 3, 4, 5].map(i => `<i class="${i <= n.scores[s.k] ? 'on' : ''}"></i>`).join('')}</span></div>`).join('')}</div>` : ''}
+    ${n.fit || n.memo ? `<h2>총평</h2><div class="card">${n.fit ? `<b>${FIT.find(([k]) => k === n.fit)?.[1]}</b>` : ''}${n.memo ? `<div style="white-space:pre-wrap;margin-top:${n.fit ? 6 : 0}px">${esc(n.memo)}</div>` : ''}</div>` : ''}
+  `;
+}
+function viewNote(id) {
+  const n = (state.notes || []).find(x => x.id === id);
+  if (!n) return `<div class="empty">컵노트를 찾을 수 없어요.</div>`;
+  return `
+    <h1><a href="#/notes" class="btn-ghost">‹</a><span class="grow">${esc(n.beanName || '컵노트')}</span><a class="btn btn-sm" href="#/note/${id}/edit">편집</a></h1>
+    <div class="muted small">${fmtDT(n.at)}${n.beanId && beanById(n.beanId) ? ` · <a href="#/bean/${n.beanId}">내 원두 보기 ›</a>` : ''}</div>
+    ${noteDetailHtml(n)}
+    <h2>🌍 공유</h2>
+    <div class="card"><label class="sug" style="margin:0"><input type="checkbox" data-act="note-share" data-id="${id}" ${n.shared ? 'checked' : ''}><span><b>공유 페이지에 올리기</b><small>다른 사용자가 이 컵노트를 볼 수 있어요. 끄면 바로 내려가요.</small></span></label></div>
+    <div class="btns" style="margin-top:24px"><button class="btn-danger" data-act="note-del" data-id="${id}">삭제</button></div>
+  `;
+}
+function viewSharedNote(x) {
+  const n = x.data.note;
+  return `
+    <h1><a href="#/share" class="btn-ghost">‹</a><span class="grow">${esc(n.beanName || '컵노트')}</span></h1>
+    <div class="muted small">🌍 ${x.mine ? '내가 공유한 컵노트' : `${esc(x.nickname)}님의 컵노트`} · ${fmtDT(n.at)}</div>
+    ${noteDetailHtml(n, true)}
+  `;
+}
+
+// 작성·편집
+function viewNoteForm(id, beanId) {
+  if (!view.nf) {
+    const n = id && id !== 'new' ? (state.notes || []).find(x => x.id === id) : null;
+    view.nf = n ? { field: 'fragrance', ...structuredClone(n) } : newNoteDraft(beanId ? beanById(beanId) : null);
+  }
+  const f = view.nf;
+  const provided = splitWords(f.providedText);
+  const active = NOTE_FIELDS.find(x => x.k === f.field) || NOTE_FIELDS[0];
+  const picked = new Set(f[active.k]);
+  const myBeans = state.beans.filter(b => !b.archived || b.id === f.beanId);
+  return `
+    <h1><a href="${f.id ? '#/note/' + f.id : '#/notes'}" class="btn-ghost">‹</a><span class="grow">${f.id ? '컵노트 편집' : '컵노트 쓰기'}</span></h1>
+    <details class="card small tips"><summary><b>컵노트 쓰는 법</b></summary>
+      <ol style="padding-left:18px;margin:8px 0 0">
+        <li>커피 이름은 <b>풀네임</b>으로 (나라 → 지역·농장 → 품종 → 가공 순서에 정보가 다 들어 있어요)</li>
+        <li>판매처 컵노트를 적어 두고, 마시면서 <b>실제로 느꼈는지</b> 표시해요</li>
+        <li>향은 <b>분쇄 향 → 추출 향</b> 순서로 맡아요. 막 갈았을 때 향이 가장 강해요</li>
+        <li>뜨거울 때 바로 평가하지 말고 <b>식어 가며</b> 다시 맛봐요. 핸드드립은 60~70°C로 시작해 상온에서 10분에 약 10°C씩 내려가요</li>
+        <li>정해진 단어를 따라 하지 않아도 돼요. 떠오르는 맛 그대로 적어요</li>
+      </ol>
+    </details>
+
+    <h2>커피 정보</h2>
+    ${myBeans.length ? `<select class="f" data-act="nf-bean"><option value="">내 원두에서 불러오기 (카페 커피면 그대로)</option>${myBeans.map(b => `<option value="${b.id}" ${f.beanId === b.id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select>` : ''}
+    <label class="f">커피 이름 (풀네임) *</label>
+    <input class="f" data-nf="beanName" value="${esc(f.beanName)}" placeholder="예: 파나마 엘리다 카투아이 ASD 내추럴">
+    <div class="two">
+      <div><label class="f">지역·산지</label><input class="f" data-nf="region" value="${esc(f.region)}" placeholder="예: 알토 보케테"></div>
+      <div><label class="f">고도(m)</label><input class="f" data-nf="altitude" value="${esc(f.altitude)}" placeholder="예: 1,700~1,900"></div>
+    </div>
+    <label class="f">로스팅</label>
+    <div class="seg">${ROASTS.map(r => `<button data-act="nf-pick" data-k="roast" data-v="${r}" class="${f.roast === r ? 'on' : ''}">${ROAST_LABEL[r]}</button>`).join('')}</div>
+    <label class="f">가공</label>
+    <div class="seg">${Object.entries(PROCESS).map(([k, v]) => `<button data-act="nf-pick" data-k="process" data-v="${k}" class="${f.process === k ? 'on' : ''}">${v.label}</button>`).join('')}</div>
+    <div class="two">
+      <div><label class="f">카페·로스터리</label><input class="f" data-nf="cafe" value="${esc(f.cafe)}"></div>
+      <div><label class="f">가격</label><input class="f" data-nf="price" value="${esc(f.price)}" placeholder="예: 잔 8,000원 / 150g 22,500원"></div>
+    </div>
+    <label class="f">판매처 컵노트 <span class="muted">(쉼표로 구분)</span></label>
+    <input class="f" data-nf="providedText" value="${esc(f.providedText)}" placeholder="예: 블루베리, 열대과일, 건포도, 레드 와인">
+
+    <h2>마신 환경</h2>
+    <div class="seg"><button data-act="nf-pick" data-k="serve" data-v="hot" class="${f.serve === 'hot' ? 'on' : ''}">☕ 핫</button><button data-act="nf-pick" data-k="serve" data-v="ice" class="${f.serve === 'ice' ? 'on' : ''}">🧊 아이스</button></div>
+    ${f.serve === 'ice' ? '<div class="hint">아이스는 섬세한 향미가 줄어요 (핫에서 5가지가 느껴지면 아이스에선 3가지쯤). 좋은 커피는 따뜻하게도 마셔 보세요.</div>' : ''}
+    ${Object.entries(CUP_OPTS).map(([k, o]) => `<label class="f">잔 ${o.label}</label><div class="seg">${o.v.map(v => `<button data-act="nf-cup" data-k="${k}" data-v="${v}" class="${f.cup[k] === v ? 'on' : ''}">${v}</button>`).join('')}</div>`).join('')}
+    <input class="f" data-nf-cup="color" value="${esc(f.cup.color)}" placeholder="잔 색 (예: 분홍색)" style="margin-top:8px">
+    ${f.cup.material === '종이컵' ? '<div class="hint">종이컵은 뜨거운 물에 종이 냄새가 나서 향을 가려요. 개인 머그를 써 보세요.</div>' : ''}
+    ${f.cup.rim === '퍼진 림' ? '<div class="muted small" style="margin-top:4px">퍼진 림: 혀에 넓게 퍼져 산미·향이 더 섬세하게 느껴져요.</div>' : f.cup.rim === '모인 림' ? '<div class="muted small" style="margin-top:4px">모인 림: 커피가 모여 떨어져 단맛·바디가 더 느껴져요.</div>' : ''}
+
+    <h2>온도 타이머</h2>
+    <div class="card note-timer">
+      <div class="row"><div class="grow"><b id="nt-clock">${f.servedAt ? '' : '받은 뒤 0:00'}</b><div class="muted small" id="nt-temp">${f.servedAt ? '' : '커피를 받으면 시작을 눌러요. 10분마다 다시 맛보라고 알려 드려요.'}</div></div>
+      <button class="btn-sm ${f.servedAt ? '' : 'btn-primary'}" data-act="nf-timer">${f.servedAt ? '다시 시작' : '시작'}</button></div>
+    </div>
+
+    <h2>향미</h2>
+    <div class="seg">${NOTE_FIELDS.map(x => `<button data-act="nf-field" data-v="${x.k}" class="${f.field === x.k ? 'on' : ''}">${x.label}${f[x.k].length ? ` ${f[x.k].length}` : ''}</button>`).join('')}</div>
+    <div class="muted small" style="margin:6px 0">${active.sub}</div>
+    <div class="card picked">${f[active.k].length ? f[active.k].map(w => wordChip(w, ` data-act="nf-rm" data-f="${active.k}" data-w="${esc(w)}" role="button"`)).join('') + '<span class="muted small">(누르면 빠져요)</span>' : '<span class="muted small">아래에서 느낀 향미를 눌러요</span>'}</div>
+    <div class="row"><input class="f grow" id="nf-free" placeholder="목록에 없는 단어 (예: 누룽지, 찌개)" style="margin:0"><button class="btn-sm" data-act="nf-add">추가</button></div>
+    <div class="palette">${FLAVOR_GROUPS.map(g => `<div class="pal-row"><span class="pal-label" style="color:${g.color}">${g.label}</span>${g.words.map(w => `<button class="pal-w${picked.has(w) ? ' on' : ''}" style="--wc:${g.color}" data-act="nf-word" data-w="${esc(w)}">${esc(w)}</button>`).join('')}</div>`).join('')}</div>
+
+    ${provided.length ? `<h2>판매처 컵노트, 느꼈나요?</h2>
+    <div class="card">${provided.map(w => `<div class="row hit-row"><span class="grow">${esc(w)}</span>
+      <button class="btn-sm ${f.providedHit[w] === 1 ? 'btn-primary' : ''}" data-act="nf-hit" data-w="${esc(w)}" data-v="1">느꼈어요</button>
+      <button class="btn-sm ${f.providedHit[w] === 0 ? 'btn-primary' : ''}" data-act="nf-hit" data-w="${esc(w)}" data-v="0">못 느꼈어요</button></div>`).join('')}</div>` : ''}
+
+    <h2>온도에 따라 어떻게 달라졌나요</h2>
+    ${NOTE_TEMPS.map(t => `<label class="f">${t.label} <span class="muted">${t.t}${t.min ? ` · 받고 ${t.min}분쯤` : ''}</span></label>
+      <textarea class="f note-temp" data-nf-temp="${t.k}" placeholder="${t.k === 'hot' ? '예: 라즈베리와 산딸기 향' : t.k === 'warm' ? '예: 단맛이 올라옴' : '예: 초콜릿 뉘앙스와 발효취가 강해짐'}">${esc(f.temps[t.k])}</textarea>`).join('')}
+
+    <h2>강도 <span class="muted small">(선택 · 1 약함 ~ 5 강함)</span></h2>
+    <div class="card">${NOTE_SCORES.map(s => `<div class="score-row"><span>${s.label}</span><span class="dots">${[1, 2, 3, 4, 5].map(i => `<button class="${i <= (f.scores[s.k] || 0) ? 'on' : ''}" data-act="nf-score" data-k="${s.k}" data-v="${i}" aria-label="${i}"></button>`).join('')}</span></div>`).join('')}</div>
+
+    <h2>총평</h2>
+    <div class="seg">${FIT.map(([k, l]) => `<button data-act="nf-pick" data-k="fit" data-v="${k}" class="${f.fit === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <textarea class="f" data-nf="memo" placeholder="내가 느낀 커피 뉘앙스를 자유롭게 (예: 맛있는 커피지만 내 입맛에는 산미가 강했다)" style="margin-top:8px">${esc(f.memo)}</textarea>
+    <label class="sug"><input type="checkbox" data-act="nf-shared" ${f.shared ? 'checked' : ''}><span><b>공유 페이지에 올리기</b><small>다른 사용자가 이 컵노트를 볼 수 있어요</small></span></label>
+    <div class="btns"><button class="btn-primary" data-act="nf-save">저장</button></div>
+  `;
+}
+
+// 온도 타이머: 받은 시각부터 경과, 추정 온도(65°C에서 1분에 약 1°C), 10·20분에 알림
+let noteTimerInt = null;
+function noteTick() {
+  const f = view.nf, clock = $('#nt-clock');
+  if (!f || !clock || !f.servedAt) { clearInterval(noteTimerInt); noteTimerInt = null; return; }
+  const sec = (Date.now() - f.servedAt) / 1000, min = sec / 60;
+  const temp = Math.max(25, Math.round(65 - min));
+  const stage = [...NOTE_TEMPS].reverse().find(t => min >= t.min);
+  clock.textContent = `받은 뒤 ${fmtTime(sec)} · 약 ${temp}°C (추정)`;
+  $('#nt-temp').textContent = `지금은 '${stage.label}' 칸에 적을 때예요${min < 20 ? ` · 다음 맛보기까지 ${fmtTime(Math.max(0, (NOTE_TEMPS.find(t => t.min > min).min * 60) - sec))}` : ''}`;
+  const passed = NOTE_TEMPS.filter(t => t.min && min >= t.min).length;
+  if (passed > (f.alerted || 0)) { f.alerted = passed; buzz(400); beep(740, 220); toast(`${NOTE_TEMPS[passed].label}예요. 한 모금 다시 맛보세요`); }
+}
+function startNoteTimer() { clearInterval(noteTimerInt); noteTick(); noteTimerInt = setInterval(noteTick, 1000); }
+
+function noteToggleWord(w) {
+  const f = view.nf, list = f[f.field];
+  f[f.field] = list.includes(w) ? list.filter(x => x !== w) : [...list, w];
+}
+function saveNote() {
+  const f = view.nf;
+  if (!f.beanName.trim()) { toast('커피 이름을 입력하세요'); window.scrollTo(0, 0); return; }
+  const provided = splitWords(f.providedText);
+  const { field, alerted, ...data } = f;
+  data.beanName = f.beanName.trim();
+  data.providedHit = Object.fromEntries(Object.entries(f.providedHit).filter(([w]) => provided.includes(w)));
+  state.notes = state.notes || [];
+  if (f.id) {
+    const i = state.notes.findIndex(x => x.id === f.id);
+    state.notes[i] = { ...state.notes[i], ...data };
+  } else {
+    data.id = uid(); data.at = Date.now();
+    state.notes.unshift(data);
+  }
+  save(); sharedCache = null;
+  const id = data.id;
+  view.nf = null; clearInterval(noteTimerInt);
+  toast('컵노트를 저장했어요'); go('/note/' + id, true);
+}
+
+// ───────── 이벤트 ─────────
+
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-act]');
+  if (!el) return;
+  const a = el.dataset.act, d = el.dataset;
+  if (el.tagName === 'SELECT' || (el.tagName === 'INPUT' && el.type === 'checkbox' && !['sug', 'keep-snap', 'save-as-bean', 'form-recalc', 'roast-on', 'tune-sug', 'bean-share', 'note-share', 'nf-shared'].includes(a))) return;
+
+  switch (a) {
+    case 'open-bean': go('/bean/' + d.id); break;
+    case 'toggle-arch': view.showArch = !view.showArch; rerender(); break;
+
+    case 'ed-step': {
+      const rec = ctxRecipe(d.ctx); if (!rec) return;
+      edStep(rec, d.k, +d.dir, ctxBase(d.ctx));
+      if (d.ctx === 'tune') tuneKeepManual(activeTune());
+      rerender(); break;
+    }
+
+    case 'tune-open': session.tune = newTune(); rerender(); break;
+    case 'tune-close': session.tune = null; rerender(); break;
+    case 'flaw': {
+      const t = activeTune(); if (!t) return;
+      t.flaws = t.flaws.includes(d.k) ? t.flaws.filter(k => k !== d.k) : [...t.flaws, d.k];
+      t.manual = {};   // 고른 맛이 바뀌면 추천안부터 다시
+      rerender(); break;
+    }
+    case 'tune-sug': { const t = activeTune(); t.sugOn[+d.i] = el.checked; rerender(); break; }
+    case 'tune-unmanual': { const t = activeTune(); t.manual = {}; rerender(); break; }
+    case 'tune-serve': if (view.tuneServe !== d.v) { view.tuneServe = d.v; view.tune = null; rerender(); } break;
+    case 'tune-save': saveTune(d.id); break;
+    case 'hist-revert': revertRecipe(beanById(d.id), d.i); break;
+    case 'dose-set': setDose(session.recipe, +d.v, session.base); rerender(); break;
+    case 'draft-reset': view.draft = null; rerender(); break;
+    case 'draft-save': {
+      const b = beanById(location.hash.split('/')[2]);
+      changeRecipe(b, 'hot', view.draft, '직접 수정: ' + diffText(b.recipe, view.draft));
+      save(); view.draft = null; toast('레시피를 저장했어요'); rerender(); break;
+    }
+    case 'ice-reset': {
+      const b = beanById(d.id);
+      changeRecipe(b, 'ice', b.recipe, `아이스 레시피를 핫과 같게 되돌림: ${diffText(b.iceRecipe, b.recipe)}`);
+      save(); toast('아이스 레시피를 되돌렸어요'); rerender(); break;
+    }
+    case 'serve-set': {
+      if (session.serve === d.v) return;
+      if (elapsed() > 0) { toast('타이머를 리셋한 뒤 바꿀 수 있어요'); return; }
+      state.settings.serve = d.v; save();
+      const b = session.src.type === 'bean' ? beanById(session.src.id) : null;
+      const base = b ? beanRecipe(b, d.v) : session.base;
+      // 핫·아이스 레시피가 같으면 이번 추출에서 조정한 값(원두량 등)을 그대로 둔다
+      if (!sameRecipe(base, session.base)) { session.base = { ...base }; session.recipe = { ...base }; }
+      session.serve = d.v; rerender(); break;
+    }
+    case 'bean-archive': { const b = beanById(d.id); b.archived = !b.archived; save(); toast(b.archived ? '보관했어요' : '사용 중으로 옮겼어요'); rerender(); break; }
+    case 'bean-delete': {
+      if (!confirm('원두를 삭제할까요? (추출 기록은 남아요)')) return;
+      state.beans = state.beans.filter(b => b.id !== d.id); save(); go('/beans', true); break;
+    }
+
+    case 'form-pick': view.form[d.k] = d.v; rerender(); break;
+    case 'form-known': view.form.roastKnown = d.v === '1'; rerender(); break;
+    case 'form-recalc': view.form.recalc = el.checked; rerender(); break;
+    case 'form-save': {
+      const f = view.form;
+      if (!f.name.trim()) { toast('원두 이름을 입력하세요'); return; }
+      const id = location.hash.split('/')[2];
+      let b = id !== 'new' ? beanById(id) : null;
+      if (b) {
+        Object.assign(b, { name: f.name.trim(), roaster: f.roaster, origin: f.origin, process: f.process, roast: f.roast, roastKnown: f.roastKnown, roastDate: f.roastDate, notes: f.notes });
+        if (f.recalc) {
+          const next = startRecipe(f);
+          if (b.iceRecipe) changeRecipe(b, 'ice', b.recipe, `아이스 레시피를 핫과 같게 (표준 재계산)`);
+          changeRecipe(b, 'hot', next, `표준으로 다시 시작 (${startLabel(f)}): ${diffText(b.recipe, next) || '변경 없음'}`, { restart: startLabel(f) });
+          delete b.iceRecipe;
+        }
+      } else {
+        b = newBean({ ...f, name: f.name.trim() });
+      }
+      save(); toast('저장했어요'); go('/bean/' + b.id, true); break;
+    }
+
+    case 'brew-reset': session.recipe = { ...session.base }; rerender(); break;
+    case 't-toggle': {
+      beep(1, 1); // 첫 터치로 오디오 활성화
+      if (session.running) { session.acc = elapsed(); session.running = false; keepAwake(false); }
+      else { session.startTs = Date.now(); session.running = true; keepAwake(true); }
+      tick(); break;
+    }
+    case 't-reset': session.acc = 0; session.running = false; session.stepIdx = -1; keepAwake(false); rerender(); break;
+    case 't-done': {
+      const t = elapsed();
+      if (t < 5 && !confirm('타이머를 거의 쓰지 않았어요. 평가로 넘어갈까요?')) return;
+      session.actualTime = t; session.running = false; session.acc = t; keepAwake(false); session.fb = null; go('/rate'); break;
+    }
+    case 't-skip': session.actualTime = 0; session.running = false; session.fb = null; go('/rate'); break;
+
+    case 'fb': session.fb[d.k] = d.k === 'bloom' && session.fb.bloom === +d.v ? null : +d.v; rerender(); break;
+    case 'roast-on': session.roastOn = el.checked; rerender(); break;
+    case 'sug': session.sugOn[+d.i] = el.checked; rerender(); break;
+    case 'keep-snap': session.keepSnap = el.checked; rerender(); break;
+    case 'save-as-bean': session.fb.saveAsBean = el.checked; rerender(); break;
+    case 'rate-save': saveRate(); break;
+
+    case 'std-preset': view.std = presetStd(d.v); toast(`${STANDARD_PRESETS[d.v].label}를 불러왔어요. 저장을 눌러 적용하세요`); rerender(); break;
+    case 'std-save': state.standard = view.std; state.stdUpgraded = false; save(); toast('표준 레시피를 저장했어요'); go('/standard', true); break;
+
+    case 'brew-del': if (confirm('이 기록을 삭제할까요?')) { state.brews = state.brews.filter(x => x.id !== d.id); save(); rerender(); } break;
+
+    case 'grinder': state.settings.grinderId = d.v; save(); rerender(); break;
+    case 'calib-save': {
+      const c = clicksFromDisp(parseFloat($('#calib-clicks').value)), um = parseFloat($('#calib-um').value);
+      if (!(c > 0 && um > 0)) { toast('클릭 수와 µm를 모두 입력하세요'); return; }
+      state.settings.calib = { clicks: r1(c), micron: Math.round(um) }; save(); toast('분쇄도 보정을 저장했어요'); rerender(); break;
+    }
+    case 'calib-reset': state.settings.calib = null; save(); toast('기본값(1클릭 ≈ 30µm)으로 돌렸어요'); rerender(); break;
+
+    case 'g-sync': runSync(); break;
+    case 'logout': logout(); break;
+    case 'nick-change': {
+      const v = prompt('새 닉네임 (1~12자, 공유 페이지에 보이는 이름)', auth.nickname);
+      if (v == null || !v.trim() || v.trim() === auth.nickname) return;
+      Api.call('nickname', { token: auth.token, nickname: v.trim() })
+        .then(r => { auth = { ...auth, ...r.user }; saveAuth(); sharedCache = null; toast('닉네임을 바꿨어요'); rerender(); })
+        .catch(err => toast(String(err.message || err).slice(0, 90)));
+      break;
+    }
+    case 'pw-change': {
+      const oldPassword = prompt('지금 비밀번호'); if (!oldPassword) return;
+      const newPassword = prompt('새 비밀번호 (6자 이상)'); if (!newPassword) return;
+      if (prompt('새 비밀번호 한 번 더') !== newPassword) { toast('새 비밀번호가 서로 달라요'); return; }
+      Api.call('password', { token: auth.token, oldPassword, newPassword })
+        .then(() => toast('비밀번호를 바꿨어요'), err => toast(String(err.message || err).slice(0, 90)));
+      break;
+    }
+    case 'login-mode': view.login.mode = d.v; rerender(); break;
+    case 'login-do': doLogin(); break;
+    case 'bean-share': {
+      const b = beanById(d.id); b.shared = el.checked; save();
+      sharedCache = null;
+      toast(b.shared ? '공유를 켰어요. 저장되면 공유 탭에 올라가요' : '공유를 껐어요'); rerender(); break;
+    }
+    case 'share-kind': view.shareKind = d.v; rerender(); break;
+    case 'share-reload': loadShared(true); rerender(); break;
+    case 'open-shared': go(`/share/${d.kind}/${d.owner}/${d.id}`); break;
+    case 'shared-import': importShared(d.owner, d.id); break;
+
+    case 'open-note': go('/note/' + d.id); break;
+    case 'nf-field': view.nf.field = d.v; rerender(); break;
+    case 'nf-word': noteToggleWord(d.w); rerender(); break;
+    case 'nf-rm': view.nf[d.f] = view.nf[d.f].filter(x => x !== d.w); rerender(); break;
+    case 'nf-add': {
+      const inp = $('#nf-free'), words = splitWords(inp.value);
+      if (!words.length) { toast('단어를 입력하세요'); return; }
+      words.forEach(w => { if (!view.nf[view.nf.field].includes(w)) view.nf[view.nf.field].push(w); });
+      rerender(); break;
+    }
+    case 'nf-pick': view.nf[d.k] = view.nf[d.k] === d.v && d.k !== 'serve' ? '' : d.v; rerender(); break;
+    case 'nf-cup': view.nf.cup[d.k] = view.nf.cup[d.k] === d.v ? '' : d.v; rerender(); break;
+    case 'nf-score': view.nf.scores[d.k] = view.nf.scores[d.k] === +d.v ? 0 : +d.v; rerender(); break;
+    case 'nf-hit': view.nf.providedHit[d.w] = view.nf.providedHit[d.w] === +d.v ? null : +d.v; rerender(); break;
+    case 'nf-timer': beep(1, 1); view.nf.servedAt = Date.now(); view.nf.alerted = 0; rerender(); break;
+    case 'nf-shared': view.nf.shared = el.checked; break;
+    case 'nf-save': saveNote(); break;
+    case 'note-share': {
+      const n = state.notes.find(x => x.id === d.id); n.shared = el.checked; save(); sharedCache = null;
+      toast(n.shared ? '공유를 켰어요. 저장되면 공유 탭에 올라가요' : '공유를 껐어요'); break;
+    }
+    case 'note-del':
+      if (!confirm('이 컵노트를 삭제할까요?')) return;
+      state.notes = state.notes.filter(x => x.id !== d.id); save(); go('/notes', true); break;
+    case 'backup-copy': {
+      const txt = JSON.stringify(state);
+      view.backup = txt; view.restore = false; rerender();
+      (navigator.clipboard?.writeText(txt) || Promise.reject()).then(() => toast('백업을 복사했어요'), () => {
+        const ta = $('#backup-text'); ta.select(); document.execCommand('copy'); toast('백업을 복사했어요');
+      });
+      break;
+    }
+    case 'restore-open': view.restore = !view.restore; view.backup = null; rerender(); break;
+    case 'restore-do': {
+      try {
+        const s = JSON.parse($('#restore-text').value);
+        if (!Array.isArray(s.beans) || !Array.isArray(s.brews)) throw new Error();
+        state = { ...defaultState(), ...upgradeStandard(s), deleted: state.deleted || {} }; save(); view.restore = false; toast('복원했어요'); rerender();
+      } catch (err) { toast('올바른 백업 텍스트가 아니에요'); }
+      break;
+    }
+    case 'reset-all':
+      if (confirm(`원두·기록·표준 설정을 모두 지울까요? 되돌릴 수 없어요.\n(서버에 저장된 내 데이터도 지워져요)`)) { state = { ...defaultState(), deleted: state.deleted || {} }; save(); toast('초기화했어요'); rerender(); }
+      break;
+  }
+});
+
+document.addEventListener('change', e => {
+  const el = e.target, d = el.dataset;
+  if (d.ed) {
+    const rec = ctxRecipe(d.ed);
+    if (rec) { edSet(rec, d.k, el.value, ctxBase(d.ed)); if (d.ed === 'tune') tuneKeepManual(activeTune()); rerender(); }
+  }
+  else if (d.std) {
+    const s = view.std[d.std];
+    if (d.k === 'taste') s.taste = el.value;
+    else if (d.k.startsWith('time')) s[d.k] = parseTime(el.value);
+    else if (d.k.startsWith('clicks')) s[d.k] = r1(clicksFromDisp(parseFloat(el.value) || 0));
+    else s[d.k] = parseFloat(el.value) || 0;
+  }
+  else if (d.fb === 'time') { session.fb.time = parseTime(el.value); rerender(); }
+  else if (d.act === 'log-filter') { view.filter = el.value; rerender(); }
+  else if (d.act === 'share-who') { view.shareWho = el.value; rerender(); }
+  else if (d.act === 'nf-bean') {
+    const b = beanById(el.value), f = view.nf;
+    if (!b) { f.beanId = null; rerender(); return; }
+    Object.assign(f, { beanId: b.id, beanName: b.name, region: b.origin || f.region, roast: b.roast, process: b.process, cafe: b.roaster || f.cafe, providedText: b.notes || f.providedText });
+    rerender();
+  }
+  else if (d.form === 'um') rerender();   // 권장 µm → 시작 레시피 미리보기 갱신
+});
+document.addEventListener('input', e => {
+  const d = e.target.dataset;
+  if (d.form && view.form) view.form[d.form] = e.target.value;
+  if (d.login && view.login) view.login[d.login] = e.target.value;
+  if (d.nf && view.nf) view.nf[d.nf] = e.target.value;
+  if (d.nfTemp && view.nf) view.nf.temps[d.nfTemp] = e.target.value;
+  if (d.nfCup && view.nf) view.nf.cup[d.nfCup] = e.target.value;
+  if (d.share === 'q') { view.shareQ = e.target.value; clearTimeout(view.qT); view.qT = setTimeout(() => { rerender(); const q = document.querySelector('[data-share=q]'); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }, 300); }
+  if (d.fb === 'memo' || d.fb === 'beanName') session.fb[d.fb] = e.target.value;
+});
+// 다시 그려도 '이번 추출만 조정' 펼침 상태 유지 (toggle 은 버블링되지 않아 캡처로 받음)
+document.addEventListener('toggle', e => {
+  if (e.target.id === 'brew-ed') view.edOpen = e.target.open;
+  if (e.target.classList?.contains('tune-ed')) { const t = activeTune(); if (t) t.edOpen = e.target.open; }
+}, true);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  if (session && session.running) keepAwake(true).then(() => tick());
+  if (auth && (!syncInfo.lastSync || Date.now() - syncInfo.lastSync > 60000)) runSync();   // 다른 기기에서 바꾼 내용 받기
+});
+
+// 로그인 화면에서 Enter 로 바로 로그인
+document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.dataset?.login) { view.login[e.target.dataset.login] = e.target.value; doLogin(); }
+  if (e.key === 'Enter' && e.target.id === 'nf-free') { e.preventDefault(); document.querySelector('[data-act=nf-add]')?.click(); }
+});
+window.addEventListener('hashchange', render);
+render();
+runSync();

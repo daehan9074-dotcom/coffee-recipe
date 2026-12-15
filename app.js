@@ -2,7 +2,7 @@
 // 내 커피 레시피 — 코만단테 기준 핸드드립 레시피 관리
 // 표준 레시피(로스팅별) → 원두별 맞춤 레시피 → 추출 타이머 → 맛 평가 → 자동 보정 제안
 
-const APP_VERSION = '2.9.1';
+const APP_VERSION = '2.9.2';
 const STORE_KEY = 'coffee-recipe-v1';
 const SYNC_KEY = 'coffee-recipe-sync2';  // 동기화 상태 (서버로 보내지 않음)
 const AUTH_KEY = 'coffee-recipe-auth';   // 로그인 정보 { token, loginId, nickname }
@@ -852,6 +852,7 @@ function rerender() { const y = window.scrollY; render(); window.scrollTo(0, y);
 // ───────── 화면: 홈 ─────────
 
 function viewHome() {
+  const sv = state.settings.serve === 'ice' ? 'ice' : 'hot';   // 목록에 보이는 레시피 = 누르면 열리는 레시피
   const beans = state.beans.filter(b => !b.archived)
     .map(b => ({ b, st: beanStats(b.id), stt: beanStatus(b) }))
     .sort((x, y) => STATUS_ORDER.indexOf(x.stt) - STATUS_ORDER.indexOf(y.stt) || (y.st.last || y.b.created) - (x.st.last || x.b.created));
@@ -867,9 +868,9 @@ function viewHome() {
           <div class="grow">
             <div class="title">${esc(b.name)}</div>
             <div class="chips">${statusChip(b)}<span class="chip r-${b.roast}">${roastLabel(b)}</span>${st.count ? `<span class="chip">노트 ${st.count}차까지</span>` : ''}${st.avg ? `<span class="chip">★ ${st.avg}</span>` : ''}</div>
-            <div class="summary">${summary(b.recipe)}</div>
+            <div class="summary">${sv === 'ice' ? '🧊 ' : '☕ '}${summary(beanRecipe(b, sv))}</div>
           </div>
-          <a class="btn btn-primary btn-sm" href="#/brew/bean/${b.id}">${st.count + 1}차 추출</a>
+          <button class="btn-primary btn-sm" data-act="brew-go" data-id="${b.id}" data-serve="${sv}">${st.count + 1}차 추출</button>
         </div>
       </div>`).join('') : `<div class="card empty">아직 등록한 원두가 없어요.<br><span class="small">원두 탭에서 원두를 등록하면 여기서 바로 추출할 수 있어요.</span><div class="btns"><a class="btn" href="#/beans">원두 탭으로</a></div></div>`}
   `;
@@ -989,7 +990,7 @@ function viewBean(id) {
   if (!b) return `<div class="empty">원두를 찾을 수 없어요.</div>`;
   const st = beanStats(id);
   const notes = (state.notes || []).filter(n => n.beanId === id);
-  const hint = ageHint(b);
+  const hint = ageHint(b), sv = view.rserve === 'ice' ? 'ice' : 'hot';   // 아래 '내 레시피'에서 보고 있는 쪽으로 추출
   return `
     <h1><a href="#/beans" class="btn-ghost">‹</a><span class="grow">${esc(b.name)}</span><a class="btn btn-sm" href="#/bean/${id}/edit">편집</a></h1>
     <div class="card">
@@ -1006,8 +1007,8 @@ function viewBean(id) {
     </div>
     ${hint ? `<div class="hint">${esc(hint)}</div>` : ''}
     ${b.from ? `<div class="hint">🌍 ${esc(b.from.nickname)}님이 공유한 레시피에서 시작했어요.</div>` : ''}
-    <a class="btn btn-primary btn-block" href="#/brew/bean/${id}">이 레시피로 ${st.count + 1}차 추출하기</a>
-    <button class="btn-block" data-act="note-direct" data-id="${id}" style="margin-top:8px">📓 타이머 없이 ${st.count + 1}차 노트 쓰기</button>
+    <button class="btn-primary btn-block" data-act="brew-go" data-id="${id}" data-serve="${sv}">${sv === 'ice' ? '🧊 아이스' : '☕ 핫'} 레시피로 ${st.count + 1}차 추출하기</button>
+    <button class="btn-block" data-act="note-direct" data-id="${id}" data-serve="${sv}" style="margin-top:8px">📓 타이머 없이 ${st.count + 1}차 노트 쓰기</button>
 
     <h2>참고한 레시피</h2>
     <div class="card">
@@ -1162,10 +1163,25 @@ function newSession(type, id, serve = state.settings.serve === 'ice' ? 'ice' : '
   const base = type === 'bean' ? beanRecipe(beanById(id), serve) : recipeFromStd(id);
   return { src: { type, id }, serve, base: { ...base }, recipe: { ...base }, acc: 0, startTs: 0, running: false, stepIdx: -1, fb: null };
 }
+// 이미 손댄 추출인지: 타이머나 갈기를 시작했거나 노트를 쓰던 중
+const brewBegun = s => !!(s && (s.running || s.acc > 0 || s.grind || s.fb));
+// 추출 버튼: 누른 화면에 보이던 저장 레시피(핫/아이스) 그대로 시작한다. 예전에 열어 두고 시작하지 않은 추출의 값은 쓰지 않는다.
+function startBeanBrew(id, serve) {
+  const b = beanById(id), s = session, same = s && s.src.type === 'bean' && s.src.id === id;
+  if (!b) return;
+  if (s && (s.running || (same && brewBegun(s)))) {
+    const keep = same && s.serve === serve && sameRecipe(s.base, beanRecipe(b, serve));   // 같은 레시피로 하던 추출이면 이어서
+    if (keep || !confirm('하던 추출이 있어요. 저장된 레시피로 새로 시작할까요?\n(취소하면 하던 추출로 돌아가요)')) { go(`/brew/${s.src.type}/${s.src.id}`); return; }
+    keepAwake(false);
+  }
+  state.settings.serve = serve; save();
+  session = newSession('bean', id, serve);
+  go('/brew/bean/' + id);
+}
 // 타이머 없이 바로 노트 쓰기 (seed = 컵노트 화면에서 먼저 적던 내용)
-function startNoteSession(beanId, seed) {
+function startNoteSession(beanId, seed, serve = seed?.serve) {
   if (session && session.running && !confirm('진행 중인 추출이 있어요. 그만두고 노트를 쓸까요?')) return false;
-  session = { ...newSession('bean', beanId, seed?.serve), actualTime: 0, nfSeed: seed || null };
+  session = { ...newSession('bean', beanId, serve), actualTime: 0, nfSeed: seed || null };
   go('/rate'); return true;
 }
 function viewBrew(type, id) {
@@ -1181,6 +1197,8 @@ function viewBrew(type, id) {
   if (!session || session.src.type !== type || session.src.id !== id) {
     if (session && session.running && !confirm('진행 중인 추출이 있어요. 새로 시작할까요?')) { go(`/brew/${session.src.type}/${session.src.id}`, true); return ''; }
     session = newSession(type, id);
+  } else if (bean && !brewBegun(session) && !sameRecipe(session.base, beanRecipe(bean, session.serve))) {
+    session = newSession(type, id, session.serve);   // 열어 둔 사이 저장한 레시피가 바뀌었으면(편집·되돌리기·동기화) 새 레시피로
   }
   const r = session.recipe, steps = buildSteps(r);
   const changed = !sameRecipe(r, session.base);
@@ -2972,7 +2990,8 @@ document.addEventListener('click', e => {
     case 'grind-reset': delete state.settings.grindPerG; save(); toast('기본값(1g당 2.5초)으로 돌렸어요'); rerender(); break;
 
     case 'bn-rate': view.bn.rating = view.bn.rating === +d.v ? 0 : +d.v; rerender(); break;
-    case 'note-direct': startNoteSession(d.id); break;
+    case 'note-direct': startNoteSession(d.id, null, d.serve); break;
+    case 'brew-go': startBeanBrew(d.id, d.serve); break;
 
     // 사진 자동 입력
     case 'ai-photo': { const inp = $('#ai-file'); if (inp) { inp.dataset.kind = d.kind; inp.click(); } break; }

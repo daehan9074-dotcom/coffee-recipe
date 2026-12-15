@@ -2,7 +2,7 @@
 // 내 커피 레시피 — 코만단테 기준 핸드드립 레시피 관리
 // 표준 레시피(로스팅별) → 원두별 맞춤 레시피 → 추출 타이머 → 맛 평가 → 자동 보정 제안
 
-const APP_VERSION = '2.8.1';
+const APP_VERSION = '2.9.0';
 const STORE_KEY = 'coffee-recipe-v1';
 const SYNC_KEY = 'coffee-recipe-sync2';  // 동기화 상태 (서버로 보내지 않음)
 const AUTH_KEY = 'coffee-recipe-auth';   // 로그인 정보 { token, loginId, nickname }
@@ -122,12 +122,33 @@ function pourTimes(r) {
   return out;
 }
 // 붓기 한 칸(i=0 뜸 물)을 v g 으로: 나머지 칸은 그대로 두고 전체 물(비율)이 바뀐다
+// 물 붓기 입력 방식: 각각(그 회차에 붓는 양) / 누적(저울 숫자). 화면 입력만 다르고 저장은 늘 각각으로 한다.
+const pourCum = () => state.settings.pourMode === 'cum';
+const cumOf = plan => { let s = 0; return plan.map(v => s += v); };
+// i 번째 누적을 v 로: 뒤 회차의 누적(저울 숫자)은 그대로 두고, v 가 넘어선 칸만 최소량(min)으로 밀어 둔다(차례로 넣으면 곧 채워짐). 넣을 수 없으면 null
+function cumPlan(plan, i, v, min) {
+  const cum = cumOf(plan), out = [...plan], prev = i ? cum[i - 1] : 0;
+  v = Math.round(v);
+  if (!isFinite(v)) return null;
+  if (i === 0) v = clamp(v, FIELD.bloomWater.min, FIELD.bloomWater.max);
+  else if (v < prev + min) { toast(`${i + 1}차 누적은 앞 누적 ${prev}g보다 커야 해요`); return null; }
+  else if (v - prev > 400) { toast('한 번에 400g까지 부을 수 있어요'); return null; }
+  out[i] = v - prev;
+  for (let k = i + 1, at = v; k < plan.length; k++) { out[k] = clamp(cum[k] - at, min, 400); at += out[k]; }
+  return out;
+}
+const pourModeHtml = () => `<div class="seg pour-mode" role="group" aria-label="물 붓기 입력 방식"><button data-act="pour-mode" data-v="each" class="${pourCum() ? '' : 'on'}" aria-pressed="${!pourCum()}">각각 <small>그때 붓는 양</small></button><button data-act="pour-mode" data-v="cum" class="${pourCum() ? 'on' : ''}" aria-pressed="${pourCum()}">누적 <small>저울 숫자</small></button></div>`;
+// 합계가 원두량에 맞는 범위를 벗어나면 다른 칸까지 줄어들므로, 넣지 않고 알려 준다
+function applyPlan(rec, plan) {
+  const sum = plan.reduce((x, y) => x + y, 0), lo = Math.ceil(rec.dose * FIELD.ratio.min), hi = Math.floor(rec.dose * FIELD.ratio.max);
+  if (sum > hi || sum < lo) { toast(`원두 ${rec.dose}g에는 물 ${lo}~${hi}g까지 넣을 수 있어요. 원두량을 먼저 맞춰 주세요`); return; }
+  rec.bloomWater = plan[0]; rec.pourAmts = plan.slice(1); rec.ratio = r2(sum / rec.dose);
+}
+function setPourCum(rec, i, v) { const plan = cumPlan(pourPlan(rec), i, v, 5); if (plan) applyPlan(rec, plan); }
 function setPour(rec, i, v) {
   const plan = pourPlan(rec);
   plan[i] = i === 0 ? clamp(Math.round(v), FIELD.bloomWater.min, FIELD.bloomWater.max) : clamp(Math.round(v), 5, 400);
-  rec.bloomWater = plan[0];
-  rec.pourAmts = plan.slice(1);
-  rec.ratio = r2(clamp(plan.reduce((x, y) => x + y, 0) / rec.dose, FIELD.ratio.min, FIELD.ratio.max));
+  applyPlan(rec, plan);
 }
 function setPourCount(rec, dir) {
   const n = clamp((rec.pours | 0) + dir, FIELD.pours.min, FIELD.pours.max);
@@ -672,18 +693,19 @@ function pourEditorHtml(ctx, rec, base) {
     <div class="pour-head"><div class="grow"><b>물 붓기</b> <span class="muted small">뜸 포함 ${plan.length}번 · 합계 ${water(rec)}g</span></div>
       <button class="btn-sm" data-act="pour-count" data-ctx="${ctx}" data-dir="-1" ${rec.pours <= FIELD.pours.min ? 'disabled' : ''}>− 1번</button>
       <button class="btn-sm" data-act="pour-count" data-ctx="${ctx}" data-dir="1" ${rec.pours >= FIELD.pours.max ? 'disabled' : ''}>+ 1번</button></div>
+    ${pourModeHtml()}
     ${plan.map((v, i) => {
       acc += v;
-      const changed = bp && (bp.length !== plan.length || bp[i] !== v);
+      const cum = pourCum(), changed = bp && (bp.length !== plan.length || bp[i] !== v);
       return `<div class="ed-row pour-row${changed ? ' changed' : ''}">
-        <div class="lbl">${i ? `${i + 1}차 붓기` : '1차 · 뜸 물'}<small>누적 ${acc}g${i === 1 ? ` · ${fmtTime(ats[0])} 시작` : ''}</small>${i > 1 ? `<small><input class="pt" data-pat="${ctx}" data-i="${i}" value="${own && own[i - 1] > 0 ? fmtTime(ats[i - 1]) : ''}" placeholder="${fmtTime(ats[i - 1])}" aria-label="${i + 1}차 붓기 시작 시각"> 시작</small>` : ''}</div>
+        <div class="lbl">${i ? `${i + 1}차 붓기` : '1차 · 뜸 물'}<small>${cum ? `이번에 ${v}g` : `누적 ${acc}g`}${i === 1 ? ` · ${fmtTime(ats[0])} 시작` : ''}</small>${i > 1 ? `<small><input class="pt" data-pat="${ctx}" data-i="${i}" value="${own && own[i - 1] > 0 ? fmtTime(ats[i - 1]) : ''}" placeholder="${fmtTime(ats[i - 1])}" aria-label="${i + 1}차 붓기 시작 시각"> 시작</small>` : ''}</div>
         <button data-act="pour-step" data-ctx="${ctx}" data-i="${i}" data-dir="-1">−</button>
-        <input data-pour="${ctx}" data-i="${i}" value="${v}" inputmode="numeric">
+        <input data-pour="${ctx}" data-i="${i}" value="${cum ? acc : v}" inputmode="numeric" aria-label="${i + 1}차 ${cum ? '누적' : '붓는 양'}">
         <button data-act="pour-step" data-ctx="${ctx}" data-i="${i}" data-dir="1">+</button>
         <span class="unit">g</span></div>
         <textarea class="f pn" data-pn="${ctx}" data-i="${i}" rows="1" maxlength="200" aria-label="${i + 1}차 메모" placeholder="${i ? '메모 (예: 나선형으로 과감하게)' : '메모 (예: 원두가 고루 젖게)'}">${esc(pourNote(rec, i))}</textarea>`;
     }).join('')}
-    <div class="muted small">한 칸을 바꾸면 전체 물·비율이 같이 바뀌어요. 원두량·비율을 바꾸면 각 칸이 같은 비율로 늘고 줄어요. 시작 시각을 비우면 목표 시간에 맞춰 자동으로 정해요.</div>
+    <div class="muted small">${pourCum() ? "레시피에 '120g까지'처럼 적힌 숫자를 1차부터 차례로 넣으세요. 마지막 칸이 전체 물이 돼요." : '한 칸을 바꾸면 전체 물·비율이 같이 바뀌어요.'} 원두량·비율을 바꾸면 각 칸이 같은 비율로 늘고 줄어요. 시작 시각을 비우면 목표 시간에 맞춰 자동으로 정해요.</div>
   </div>`;
 }
 function fieldRowHtml(ctx, rec, base, f) {
@@ -1431,6 +1453,8 @@ function actualEditorHtml(c, word, lead = '') {
     const v = f.get(a), p = f.get(plan), diff = p == null ? null : r1(v - p);
     return line(f.k, f.label, (p == null ? '레시피에 없음' : `${word} ${p}${f.unit}`) + gap(diff && signed(diff, f.unit)), v, f.unit, diff !== 0);
   };
+  const ca = cumOf(pourPlan(a)), cp = cumOf(pourPlan(plan));
+  const cumRow = (f, i) => { const p = cp[i], diff = p == null ? null : ca[i] - p; return line(f.k, f.label, (p == null ? '레시피에 없음' : `${word} 누적 ${p}g`) + gap(diff && signed(diff, 'g')), ca[i], 'g', diff !== 0); };
   const [dose, wat, clicks, temp, bloomTime] = ACTUAL_ROWS;
   const n = pourPlan(a).length, dr = r1(r1(a.ratio) - r1(plan.ratio));
   const g0 = grindSec(plan), g = h.grind || g0, td = h.time ? timeGap(plan, h.time) : 0;
@@ -1445,7 +1469,8 @@ function actualEditorHtml(c, word, lead = '') {
     <div class="pour-box"><div class="pour-head"><div class="grow"><b>물 붓기</b> <span class="muted small">뜸 포함 ${n}번 · 합계 ${water(a)}g</span></div>
       <button class="btn-sm" data-act="ac-count" data-dir="-1" ${a.pours <= FIELD.pours.min ? 'disabled' : ''}>− 1번</button>
       <button class="btn-sm" data-act="ac-count" data-dir="1" ${a.pours >= FIELD.pours.max ? 'disabled' : ''}>+ 1번</button></div>
-      ${pourRows(n).map(row).join('')}</div>
+      ${pourModeHtml()}
+      ${pourRows(n).map(pourCum() ? cumRow : row).join('')}</div>
     ${row(bloomTime)}
     ${line('time', '추출 시간', `목표 ${fmtTime(plan.timeMin)}~${fmtTime(plan.timeMax)}${gap(td && signed(td, '초'))}`, h.time ? fmtTime(h.time) : '', '', td !== 0, 'text', '2:45')}
     ${sameRecipe(a, c.start) && !h.grind ? '' : '<button class="btn-block btn-sm" data-act="ac-reset" style="margin-top:8px">↺ 처음 값으로 되돌리기</button>'}
@@ -1460,6 +1485,11 @@ function actualInput(c, k, raw, dir) {
   } else if (k === 'grind') {
     const g0 = grindSec(plan), v = clamp(Math.round(dir ? (h.grind || g0) + dir * 5 : parseTime(raw) || g0), 1, 600);
     h.grind = v === g0 ? null : v;
+  } else if (/^p\d$/.test(k) && pourCum()) {
+    const now = pourPlan(a), i = +k.slice(1), next = cumPlan(now, i, dir ? cumOf(now)[i] + dir : parseFloat(String(raw).replace(',', '.')), 1);
+    if (!next) return;
+    a.bloomWater = next[0]; a.pourAmts = next.slice(1); a.ratio = r2(next.reduce((x, y) => x + y, 0) / a.dose);
+    if (a.dose === plan.dose && water(a) === water(plan)) a.ratio = plan.ratio;
   } else if (k === 'ratio') setActual(a, k, dir ? r1(a.ratio) + dir * FIELD.ratio.step : parseFloat(String(raw).replace(',', '.')), plan);
   else {
     const f = [...ACTUAL_ROWS, ICE_ROW, ...pourRows(pourPlan(a).length)].find(x => x.k === k);
@@ -2906,9 +2936,11 @@ document.addEventListener('click', e => {
       if (d.ctx === 'tune') tuneKeepManual(activeTune());
       view.gc = null; toast(`분쇄를 ${clicksDisp(c)}클릭으로 넣었어요`); rerender(); break;
     }
+    case 'pour-mode': state.settings.pourMode = d.v; save(); rerender(); break;
     case 'pour-step': case 'pour-count': {
       const rec = ctxRecipe(d.ctx); if (!rec) return;
-      if (a === 'pour-step') setPour(rec, +d.i, pourPlan(rec)[+d.i] + 5 * +d.dir); else setPourCount(rec, +d.dir);
+      if (a === 'pour-step' && pourCum()) setPourCum(rec, +d.i, cumOf(pourPlan(rec))[+d.i] + 5 * +d.dir);
+      else if (a === 'pour-step') setPour(rec, +d.i, pourPlan(rec)[+d.i] + 5 * +d.dir); else setPourCount(rec, +d.dir);
       if (d.ctx === 'tune') tuneKeepManual(activeTune());
       rerender(); break;
     }
@@ -3173,7 +3205,7 @@ document.addEventListener('change', e => {
   }
   if (d.pour) {
     const rec = ctxRecipe(d.pour), v = parseFloat(el.value);
-    if (rec && v > 0) { setPour(rec, +d.i, v); if (d.pour === 'tune') tuneKeepManual(activeTune()); }
+    if (rec && v > 0) { (pourCum() ? setPourCum : setPour)(rec, +d.i, v); if (d.pour === 'tune') tuneKeepManual(activeTune()); }
     rerender(); return;
   }
   if (d.ed) {

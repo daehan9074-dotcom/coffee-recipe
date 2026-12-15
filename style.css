@@ -336,3 +336,7 @@ ol.steps li .to { white-space: nowrap; }
 .ed-row .gc-btn.on { background: var(--accent); color: #fff; }
 .gc-box { border: 1px solid var(--accent); border-radius: 12px; padding: 10px; margin: 8px 0; background: var(--surface); }
 .gc-box .grind-big b { font-size: 34px; }
+/* 물 붓기 각각/누적 */
+.pour-mode { margin: 8px 0 4px; }
+.pour-mode button { flex: 1 1 0; padding: 7px 6px; font-weight: 700; }
+.pour-mode small { font-size: 11px; font-weight: 400; opacity: .8; }

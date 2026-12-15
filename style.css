@@ -178,7 +178,7 @@ table.std td.taste { white-space: normal; }
 ol.steps { list-style: none; padding: 0; margin: 0; }
 ol.steps li { display: flex; gap: 10px; padding: 9px 4px; border-bottom: 1px dashed var(--line); }
 ol.steps li:last-child { border-bottom: 0; }
-ol.steps li .at { width: 46px; font-variant-numeric: tabular-nums; color: var(--muted); }
+ol.steps li .at { flex: 0 0 46px; font-variant-numeric: tabular-nums; color: var(--muted); }
 ol.steps li .to { margin-left: auto; font-weight: 700; }
 ol.steps li.active { background: color-mix(in srgb, var(--accent) 16%, transparent); border-radius: 8px; }
 ol.steps li.done { opacity: .45; }
@@ -324,3 +324,10 @@ table.cmp.one td:last-child { color: var(--text); font-weight: 700; }
 .grind-big b { font-size: 46px; line-height: 1.15; margin-right: 4px; }
 .grind-big small { display: block; font-size: 12px; font-weight: 400; color: var(--muted); }
 .stats.three { grid-template-columns: repeat(3, 1fr); }
+/* 붓기별 메모 */
+.pour-row:has(+ .pn) { border-bottom: 0; padding-bottom: 3px; }
+textarea.f.pn { display: block; width: 100%; min-height: 0; padding: 7px 10px; font-size: 13px; line-height: 1.45; resize: none; field-sizing: content; margin: 0 0 8px; }
+.pn-note { display: block; font-size: 13px; color: var(--accent); white-space: pre-wrap; overflow-wrap: anywhere; }
+.pn-line { font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.t-note { font-size: 16px; font-weight: 700; color: var(--accent); white-space: pre-wrap; overflow-wrap: anywhere; min-height: 1.4em; }
+ol.steps li .to { white-space: nowrap; }

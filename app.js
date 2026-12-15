@@ -2,7 +2,7 @@
 // 내 커피 레시피 — 코만단테 기준 핸드드립 레시피 관리
 // 표준 레시피(로스팅별) → 원두별 맞춤 레시피 → 추출 타이머 → 맛 평가 → 자동 보정 제안
 
-const APP_VERSION = '2.7.0';
+const APP_VERSION = '2.8.0';
 const STORE_KEY = 'coffee-recipe-v1';
 const SYNC_KEY = 'coffee-recipe-sync2';  // 동기화 상태 (서버로 보내지 않음)
 const AUTH_KEY = 'coffee-recipe-auth';   // 로그인 정보 { token, loginId, nickname }
@@ -103,6 +103,16 @@ function pourPlan(r) {
 const pourTxt = r => pourPlan(r).join('-') + 'g';
 // 레시피의 선택 값: ice = 서버에 담는 얼음 g(없으면 잔 가득), pourAt = 뜸 뒤 붓기마다 시작 시각(초, 0 = 자동), dripper·grindNote·method = 글
 const patOf = r => Array.isArray(r.pourAt) && r.pourAt.length === (r.pours | 0) && r.pourAt.slice(1).some(v => v > 0) ? r.pourAt : null;
+// 붓기별 메모: pourNotes[0] = 뜸, [1] = 2차 붓기 … (없는 칸은 빈 글)
+const pourNote = (r, i) => String((Array.isArray(r.pourNotes) && r.pourNotes[i]) || '').trim();
+const pourNotesOf = r => Array.from({ length: (r.pours | 0) + 1 }, (_, i) => pourNote(r, i));
+const pourName = i => i ? `${i + 1}차` : '뜸';
+const noteKey = r => { const n = pourNotesOf(r); return n.some(Boolean) ? JSON.stringify(n) : ''; };
+function setPourNote(rec, i, v) {
+  const n = Array.from({ length: (rec.pours | 0) + 1 }, (_, k) => k === i ? String(v) : String(rec.pourNotes?.[k] || ''));   // 다른 레시피와 배열을 같이 쓰지 않게 늘 새로 만듦
+  if (n.some(x => x.trim())) rec.pourNotes = n; else delete rec.pourNotes;
+}
+const pourNotesHtml = r => !noteKey(r) ? '' : `<div class="method"><div class="sub-h">붓기 메모</div>${pourNotesOf(r).map((x, i) => x ? `<div class="pn-line"><b>${pourName(i)}</b> ${esc(x)}</div>` : '').join('')}</div>`;
 const patTxt = r => patOf(r) ? pourTimes(r).map(fmtTime).join(' · ') : '';
 // 뜸 뒤 붓기 시작 시각: 첫 붓기는 뜸이 끝날 때, 그다음은 적힌 시각(없으면 목표 시간에 맞춰 고르게)
 function pourGap(r) { return clamp(Math.round((Math.round((r.timeMin + r.timeMax) / 2) - r.bloomTime - 50) / Math.max(1, r.pours | 0) / 5) * 5, 15, 45); }
@@ -122,7 +132,7 @@ function setPour(rec, i, v) {
 function setPourCount(rec, dir) {
   const n = clamp((rec.pours | 0) + dir, FIELD.pours.min, FIELD.pours.max);
   if (n === rec.pours) return;
-  rec.pours = n; delete rec.pourAmts; delete rec.pourAt;   // 횟수를 바꾸면 같은 양으로 다시 나눔 (그 뒤 칸마다 고치기)
+  rec.pours = n; delete rec.pourAmts; delete rec.pourAt; if (rec.pourNotes) rec.pourNotes = rec.pourNotes.slice(0, n + 1);   // 횟수를 바꾸면 같은 양으로 다시 나눔 (그 뒤 칸마다 고치기)
 }
 // 아이스: 얼음을 가득 채운 잔 위로 추출. 실제 시음(미디엄 15g·물 233g + 얼음 가득 = 농도 적당) 기준으로 물은 핫과 같게 시작하고,
 // 맛 평가로 바꾸면 원두의 iceRecipe 에 따로 저장한다. 없으면 핫 레시피를 따라간다.
@@ -266,9 +276,10 @@ function diffText(a, b) {
   if (patTxt(a) !== patTxt(b)) parts.push(`붓는 시각 ${patTxt(a) || '자동'}→${patTxt(b) || '자동'}`);
   if ((a.dripper || '') !== (b.dripper || '')) parts.push(`드리퍼 ${a.dripper || '없음'}→${b.dripper || '없음'}`);
   if ((a.method || '') !== (b.method || '') || (a.grindNote || '') !== (b.grindNote || '')) parts.push('내리는 방법 메모');
+  if (noteKey(a) !== noteKey(b)) parts.push('붓기 메모');
   return parts.join(', ');
 }
-const extraKey = r => JSON.stringify([r.ice || 0, patTxt(r), r.dripper || '', r.method || '', r.grindNote || '']);
+const extraKey = r => JSON.stringify([r.ice || 0, patTxt(r), r.dripper || '', r.method || '', r.grindNote || '', noteKey(r)]);
 const sameRecipe = (a, b) => extraKey(a) === extraKey(b) && FIELDS.every(f => f.virtual || a[f.k] === b[f.k]) && pourTxt(a) === pourTxt(b) && grindPerG(a) === grindPerG(b);
 
 // ───────── 상태 ─────────
@@ -409,11 +420,11 @@ function ageHint(bean) {
 function buildSteps(r) {
   const W = water(r), plan = pourPlan(r), n = plan.length - 1;
   const gap = pourGap(r), ats = pourTimes(r);
-  const steps = [{ at: 0, to: plan[0], title: '뜸 들이기', desc: `${plan[0]}g 붓고 ${r.bloomTime}초 기다리기` }];
+  const steps = [{ at: 0, to: plan[0], title: '뜸 들이기', note: pourNote(r, 0), desc: `${plan[0]}g 붓고 ${r.bloomTime}초 기다리기` }];
   let to = plan[0];
   for (let i = 1; i <= n; i++) {
     to += plan[i];
-    steps.push({ at: ats[i - 1], to, title: `${i + 1}차 붓기`, desc: `${plan[i]}g 부어 누적 ${to}g까지 · 가운데부터 원을 그리며` });
+    steps.push({ at: ats[i - 1], to, title: `${i + 1}차 붓기`, note: pourNote(r, i), desc: `${plan[i]}g 부어 누적 ${to}g까지${pourNote(r, i) ? '' : ' · 가운데부터 원을 그리며'}` });
   }
   const lastAt = steps[steps.length - 1].at;
   steps.push({ at: lastAt + Math.max(15, Math.round(gap * 0.6)), to: W, title: '드로다운', desc: `물이 다 빠지면 완료 (목표 ${fmtTime(r.timeMin)}~${fmtTime(r.timeMax)})`, final: true });
@@ -550,7 +561,7 @@ function tuneKeepManual(t) {
     if (f.virtual) continue;
     if (t.edit[f.k] !== t.computed[f.k]) t.manual[f.k] = t.edit[f.k]; else delete t.manual[f.k];
   }
-  for (const k of ['pourAmts', 'grindPerG', 'ice', 'pourAt']) {
+  for (const k of ['pourAmts', 'grindPerG', 'ice', 'pourAt', 'pourNotes']) {
     if (JSON.stringify(t.edit[k] ?? null) !== JSON.stringify(t.computed[k] ?? null)) t.manual[k] = t.edit[k]; else delete t.manual[k];
   }
 }
@@ -571,7 +582,7 @@ function tunePanelHtml(t, res, cur) {
       ${editorHtml('tune', t.edit, cur)}
       ${manualKeys.length ? `<div class="btns"><button data-act="tune-unmanual">${t.flaws.length ? '추천안대로' : '처음대로'} 되돌리기</button></div>` : ''}
     </details>
-    <div class="hint${sameRecipe(t.edit, cur) ? '' : ' good'}">${sameRecipe(t.edit, cur) ? '바뀌는 값이 없어요.' : `다음 레시피: ${esc(diffText(cur, t.edit))}`}</div>`;
+    <div id="tune-next" class="hint${sameRecipe(t.edit, cur) ? '' : ' good'}">${sameRecipe(t.edit, cur) ? '바뀌는 값이 없어요.' : `다음 레시피: ${esc(diffText(cur, t.edit))}`}</div>`;
 }
 
 // ───────── 로딩: 돌아가는 커피 원두 ─────────
@@ -653,12 +664,13 @@ function pourEditorHtml(ctx, rec, base) {
     ${plan.map((v, i) => {
       acc += v;
       const changed = bp && (bp.length !== plan.length || bp[i] !== v);
-      return `<div class="ed-row${changed ? ' changed' : ''}">
+      return `<div class="ed-row pour-row${changed ? ' changed' : ''}">
         <div class="lbl">${i ? `${i + 1}차 붓기` : '1차 · 뜸 물'}<small>누적 ${acc}g${i === 1 ? ` · ${fmtTime(ats[0])} 시작` : ''}</small>${i > 1 ? `<small><input class="pt" data-pat="${ctx}" data-i="${i}" value="${own && own[i - 1] > 0 ? fmtTime(ats[i - 1]) : ''}" placeholder="${fmtTime(ats[i - 1])}" aria-label="${i + 1}차 붓기 시작 시각"> 시작</small>` : ''}</div>
         <button data-act="pour-step" data-ctx="${ctx}" data-i="${i}" data-dir="-1">−</button>
         <input data-pour="${ctx}" data-i="${i}" value="${v}" inputmode="numeric">
         <button data-act="pour-step" data-ctx="${ctx}" data-i="${i}" data-dir="1">+</button>
-        <span class="unit">g</span></div>`;
+        <span class="unit">g</span></div>
+        <textarea class="f pn" data-pn="${ctx}" data-i="${i}" rows="1" maxlength="200" aria-label="${i + 1}차 메모" placeholder="${i ? '메모 (예: 나선형으로 과감하게)' : '메모 (예: 원두가 고루 젖게)'}">${esc(pourNote(rec, i))}</textarea>`;
     }).join('')}
     <div class="muted small">한 칸을 바꾸면 전체 물·비율이 같이 바뀌어요. 원두량·비율을 바꾸면 각 칸이 같은 비율로 늘고 줄어요. 시작 시각을 비우면 목표 시간에 맞춰 자동으로 정해요.</div>
   </div>`;
@@ -928,7 +940,7 @@ function myRecipeHtml(b) {
       : `<table class="cmp one"><tbody>${rows.map(y => `<tr><th>${y.label}</th><td>${y.act}${y.k === 'clicks' ? ` <span class="muted">≈${clicksToUm(r.clicks)}µm</span>` : ''}</td></tr>`).join('')}</tbody></table>
         ${own ? '<div class="summary">기본 레시피 그대로예요 (조정한 값 없음).</div>' : ''}`}
       <div class="sub-h">붓기 순서</div>
-      <ol class="steps">${buildSteps(r).map(x => `<li><span class="at">${fmtTime(x.at)}</span><span>${x.title}</span><span class="to">${x.final ? '' : x.to + 'g'}</span></li>`).join('')}</ol>
+      <ol class="steps">${buildSteps(r).map(x => `<li><span class="at">${fmtTime(x.at)}</span><span>${x.title}${x.note ? `<span class="pn-note">${esc(x.note)}</span>` : ''}</span><span class="to">${x.final ? '' : x.to + 'g'}</span></li>`).join('')}</ol>
       ${methodHtml(r)}
       <div class="btns"><a class="btn" href="#/bean/${b.id}/edit/${sv}" style="text-align:center">✏️ 기본 레시피 편집</a><a class="btn btn-primary" href="#/tune/${b.id}/${sv}" style="text-align:center">😕 레시피 수정</a></div>
       <div class="muted small" style="margin-top:6px"><b>기본 레시피 편집</b>은 기준이 되는 값을 바꾸고, <b>레시피 수정</b>은 맛을 보고 조정해요. 조정한 값은 기본과 나란히 보여 드려요.</div>
@@ -1068,7 +1080,7 @@ function formRecipeHtml(f, b, pnote) {
       <div class="btns"><button class="btn-sm" data-act="form-std">표준(${ROAST_LABEL[f.roast]})으로 다시 계산</button>${f.serve === 'ice' ? '<button class="btn-sm" data-act="form-ice-same">핫과 같게</button>' : ''}</div>
     </div>`;
 }
-const cleanRec = r => { const o = { ...r }; for (const k of ['dripper', 'grindNote', 'method']) { o[k] = String(o[k] || '').trim(); if (!o[k]) delete o[k]; } return o; };
+const cleanRec = r => { const o = { ...r }; for (const k of ['dripper', 'grindNote', 'method']) { o[k] = String(o[k] || '').trim(); if (!o[k]) delete o[k]; } if (noteKey(o)) o.pourNotes = pourNotesOf(o); else delete o.pourNotes; return o; };
 function viewBeanForm(id, serve) {
   const b = id ? beanById(id) : null;
   if (!view.form) {
@@ -1192,6 +1204,7 @@ function viewBrew(type, id) {
       <div class="clock" id="t-clock">0:00</div>
       <div class="now" id="t-title">준비</div>
       <div class="target" id="t-target">${r.bloomWater}g</div>
+      <div class="t-note" id="t-note">${esc(steps[0].note)}</div>
       <div class="next" id="t-next">시작을 누르면 뜸 들이기부터 안내해요</div>
       <div class="bar"><i id="t-bar"></i></div>
       <div class="btns">
@@ -1203,7 +1216,7 @@ function viewBrew(type, id) {
 
     <h2>붓기 일정</h2>
     <div class="card"><ol class="steps" id="t-steps">${steps.map((s, i) => `
-      <li data-i="${i}"><span class="at">${fmtTime(s.at)}</span><span>${s.title}<br><span class="muted small">${esc(s.desc)}</span></span><span class="to">${s.to}g</span></li>`).join('')}
+      <li data-i="${i}"><span class="at">${fmtTime(s.at)}</span><span>${s.title}<br><span class="muted small">${esc(s.desc)}</span>${s.note ? `<span class="pn-note">${esc(s.note)}</span>` : ''}</span><span class="to">${s.to}g</span></li>`).join('')}
     </ol></div>
     <button class="btn-ghost" data-act="t-skip">타이머 없이 바로 맛 평가 ›</button>
   `;
@@ -1239,6 +1252,7 @@ function tick(initial) {
   if (cur) {
     $('#t-title').textContent = cur.title;
     $('#t-target').textContent = cur.final ? `${fmtTime(r.timeMin)}~${fmtTime(r.timeMax)}` : `${cur.to}g`;
+    $('#t-note').textContent = cur.note || '';
     $('#t-next').textContent = nxt ? `다음: ${nxt.title} (${nxt.final ? '' : nxt.to + 'g, '}${Math.ceil(nxt.at - t)}초 후)` : cur.desc;
     const span = nxt ? nxt.at - cur.at : Math.max(1, r.timeMax - cur.at);
     $('#t-bar').style.width = `${clamp((t - cur.at) / span * 100, 0, 100)}%`;
@@ -1483,6 +1497,7 @@ function recipeRows(p, a) {
   const add = (k, label, x, y, diff) => rows.push({ k, label, plan: x, act: y, diff: x === y ? '' : diff || '바뀜', changed: x !== y });
   const tp = pourTimes(p), ta = pourTimes(a), gp = grindSec(p), ga = grindSec(a), range = r => `${fmtTime(r.timeMin)}~${fmtTime(r.timeMax)}`;
   if (patOf(p) || patOf(a)) for (let i = 1; i < Math.min(tp.length, ta.length); i++) add('at' + i, `${i + 2}차 시작`, fmtTime(tp[i]), fmtTime(ta[i]), signed(ta[i] - tp[i], '초'));
+  for (let i = 0; i <= Math.max(p.pours | 0, a.pours | 0); i++) { const x = pourNote(p, i), y = pourNote(a, i); if (x !== y) add('note' + i, `${pourName(i)} 메모`, esc(x) || '없음', esc(y) || '없음'); }
   add('grind', '원두 갈기', fmtTime(gp), fmtTime(ga), signed(ga - gp, '초'));
   add('target', '목표 시간', range(p), range(a), a.timeMax - p.timeMax === a.timeMin - p.timeMin ? signed(a.timeMax - p.timeMax, '초') : '');
   return rows;
@@ -1516,7 +1531,7 @@ function recipeCaptureHtml(b) {
       ${w ? `<div class="hint">⚠️ ${esc(w)}</div>` : ''}
       <div class="seg" style="margin-top:8px"><button data-act="rcap-serve" data-i="${i}" data-v="hot" class="${c.serve === 'hot' ? 'on' : ''}">☕ 핫 레시피에</button><button data-act="rcap-serve" data-i="${i}" data-v="ice" class="${c.serve === 'ice' ? 'on' : ''}">🧊 아이스 레시피에</button></div>
       ${cmpTableHtml({ rows: recipeRows(cur, next), head: ['지금', '맞춘 뒤', '차이'] })}
-      ${methodHtml(next)}
+      ${pourNotesHtml(next)}${methodHtml(next)}
       ${!c.clicks && !c.um ? '<div class="muted small">분쇄는 코만단테 클릭이나 µm 로 적혀 있지 않아 바꾸지 않았어요.</div>' : ''}
       ${items.length > 1 ? `<button class="btn-ghost small" data-act="rcap-drop" data-i="${i}">이건 빼기</button>` : ''}</div>`;
     }).join('')}
@@ -1691,6 +1706,15 @@ function viewTune(id, sv) {
   `;
 }
 // 기본 → 지금 → 조정 후: 하나라도 달라진 줄만
+function refreshTuneDiff() {
+  const b = location.hash.startsWith('#/tune/') && beanById(location.hash.split('/')[2]), t = b && activeTune();
+  if (!t) return;
+  const cur = beanRecipe(b, view.tuneServe), same = sameRecipe(t.edit, cur), hint = $('#tune-next'), box = document.createElement('div');
+  if (hint) { hint.className = 'hint' + (same ? '' : ' good'); hint.textContent = same ? '바뀌는 값이 없어요.' : `다음 레시피: ${diffText(cur, t.edit)}`; }
+  box.innerHTML = tuneCompareHtml(baseRecipe(b, view.tuneServe), cur, t.edit);
+  $('#tune-cmp').innerHTML = box.querySelector('#tune-cmp').innerHTML;
+  $('[data-act=tune-save]').disabled = same;
+}
 function tuneCompareHtml(base, cur, next) {
   const now = recipeRows(base, cur), aft = recipeRows(base, next), step = recipeRows(cur, next);
   const by = (rows, k) => rows.find(y => y.k === k), keys = [...new Set([...now, ...aft].map(y => y.k))];
@@ -1866,7 +1890,7 @@ function startRecipe(f) {
 function applyAiRecipe(r, a) {
   const ok = (v, k) => v > 0 && v >= FIELD[k].min && v <= FIELD[k].max;
   const pours = (a.pours || []).filter(v => v > 0).slice(0, FIELD.pours.max);
-  if (pours.length || a.method) for (const k of ['ice', 'pourAt', 'dripper', 'grindNote', 'method']) delete r[k];   // 다른 레시피의 설명이 섞이지 않게
+  if (pours.length || a.method) for (const k of ['ice', 'pourAt', 'pourNotes', 'dripper', 'grindNote', 'method']) delete r[k];   // 다른 레시피의 설명이 섞이지 않게
   if (ok(a.dose, 'dose')) setDose(r, a.dose, { ...r });
   if (ok(a.temp, 'temp')) r.temp = Math.round(a.temp);
   if (ok(a.bloomTime, 'bloomTime')) r.bloomTime = Math.round(a.bloomTime);
@@ -1883,6 +1907,7 @@ function applyAiRecipe(r, a) {
   const inT = v => v >= 60 && v <= 480;
   if (inT(a.timeMin) && inT(a.timeMax) && a.timeMin < a.timeMax) { r.timeMin = Math.min(a.timeMin, FIELD.timeMin.max); r.timeMax = a.timeMax; }
   else if (inT(a.totalTime)) { r.timeMin = Math.round((a.totalTime - 15) / 10) * 10; r.timeMax = Math.round((a.totalTime + 15) / 10) * 10; }
+  (a.pourNotes || []).forEach((x, i) => { if (x && i <= (r.pours | 0)) setPourNote(r, i, x); });
   for (const k of ['dripper', 'grindNote', 'method']) if (a[k]) r[k] = a[k];
   return r;
 }
@@ -1981,6 +2006,7 @@ function cleanAi(d) {
     return {
       serve: rc.serve === 'ice' ? 'ice' : 'hot', dose: num(rc.dose), water: num(rc.water), ice: rc.serve === 'ice' ? num(rc.ice) : 0, temp: num(rc.temp),
       bloomWater: num(rc.bloomWater), bloomTime: num(rc.bloomTime), pours: mergePours(pours), pourAt: at.length === pours.length ? at.slice(0, FIELD.pours.max) : [],
+      pourNotes: Array.isArray(rc.pourNotes) && rc.pourNotes.length === pours.length + 1 ? mergeNotes(rc.pourNotes.map(x => s(x).slice(0, 200))) : [],
       timeMin: lo, timeMax: hi, totalTime: num(rc.totalTime) || (lo && hi && lo !== hi ? 0 : lo || hi),
       um: um(rc.grindUm) || (ck(rc.grindClicks) ? 0 : um(readGrind(s(rc.grindNote))?.um)), clicks: ck(rc.grindClicks), grindNote: s(rc.grindNote), dripper: s(rc.dripper), check: s(rc.check),
       method: typeof rc.method === 'string' ? rc.method.trim().slice(0, 1200) : '',
@@ -1997,6 +2023,7 @@ function cleanAi(d) {
   };
 }
 // 붓기가 앱 최대 횟수보다 많으면 넘치는 만큼 마지막 칸에 합침 (총량 유지)
+function mergeNotes(n) { const m = FIELD.pours.max + 1; return n.length <= m ? n : [...n.slice(0, m - 1), n.slice(m - 1).filter(Boolean).join(' / ').slice(0, 200)]; }
 function mergePours(p) {
   const m = FIELD.pours.max;
   return p.length <= m ? p : [...p.slice(0, m - 1), p.slice(m - 1).reduce((x, y) => x + y, 0)];
@@ -2306,7 +2333,8 @@ function viewShared(kind, owner, id) {
       <div class="stat"><b>${r.temp}°</b><span>물 온도</span></div>
     </div>
     <div class="card small">물 붓기 ${pourTxt(r)} (뜸 ${r.bloomTime}초) · 목표 ${fmtTime(r.timeMin)}~${fmtTime(r.timeMax)}
-      ${b.iceRecipe ? `<div class="summary">🧊 아이스: ${summary(b.iceRecipe)}</div>` : ''}
+      ${pourNotesHtml(r)}
+      ${b.iceRecipe ? `<div class="summary">🧊 아이스: ${summary(b.iceRecipe)}</div>${pourNotesHtml(b.iceRecipe)}` : ''}
       <div class="summary">분쇄는 내 그라인더(${esc(grinder().name)}) 클릭으로 바꿔 보여 드려요. 공유한 분의 그라인더 0점과 다를 수 있으니 µm 값을 함께 참고하세요.</div>
     </div>
     ${recipeLink(b.recipeUrl)}
@@ -2907,7 +2935,7 @@ document.addEventListener('click', e => {
     }
     case 'rserve': view.rserve = d.v; rerender(); break;
     case 'form-serve': view.form.serve = d.v; view.form.um = ''; rerender(); break;
-    case 'form-ice-own': { const f = view.form, { method, dripper, grindNote, ...hot } = f.rec.hot; f.rec.ice = hot; f.touched.ice = true; rerender(); break; }
+    case 'form-ice-own': { const f = view.form, { method, dripper, grindNote, pourNotes, ...hot } = f.rec.hot; f.rec.ice = hot; f.touched.ice = true; rerender(); break; }
     case 'form-ice-same': view.form.rec.ice = null; view.form.ai = view.form.ai.filter(x => x.serve !== 'ice'); rerender(); break;
     case 'form-std': {
       const f = view.form; f.um = ''; f.ai = f.ai.filter(x => x.serve !== f.serve);
@@ -3170,6 +3198,12 @@ document.addEventListener('input', e => {
   if (e.target.id === 'grind-text') { view.gtext = e.target.value; $('#grind-out').innerHTML = grindResultHtml(view.gtext); return; }
   if (e.target.id === 'grind-rev') { view.grev = e.target.value; $('#grind-rev-out').textContent = grindRevTxt(view.grev); return; }
   if (d.form && view.form) view.form[d.form] = e.target.value;
+  if (d.pn) {
+    const rec = ctxRecipe(d.pn); if (!rec) return;
+    setPourNote(rec, +d.i, e.target.value);
+    if (d.pn === 'tune') { tuneKeepManual(activeTune()); refreshTuneDiff(); }
+    return;
+  }
   if (d.rx && view.form) ctxRecipe('form')[d.rx] = e.target.value;
   if (d.login && view.login) view.login[d.login] = e.target.value;
   if (d.nf && view.nf) view.nf[d.nf] = e.target.value;

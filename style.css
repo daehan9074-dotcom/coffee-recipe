@@ -340,3 +340,16 @@ ol.steps li .to { white-space: nowrap; }
 .pour-mode { margin: 8px 0 4px; }
 .pour-mode button { flex: 1 1 0; padding: 7px 6px; font-weight: 700; }
 .pour-mode small { font-size: 11px; font-weight: 400; opacity: .8; }
+/* 공유 페이지 레시피 카드 */
+.rcard { --rc: var(--accent); border-top: 5px solid var(--rc); }
+.rcard.ice { --rc: #4a94c4; }
+.rcard-h { font-size: 18px; font-weight: 800; }
+.rcard .stat { background: color-mix(in srgb, var(--rc) 13%, var(--surface)); }
+.rcard .stat .t { font-size: 15px; color: inherit; white-space: nowrap; }
+.rcard .pn-note { color: var(--text); opacity: .85; }
+table.pours { width: 100%; border-collapse: collapse; font-size: 14px; }
+table.pours th { font-size: 11px; font-weight: 400; color: var(--muted); padding: 2px 4px; text-align: right; white-space: nowrap; }
+table.pours td { padding: 9px 4px; border-top: 1px dashed var(--line); vertical-align: top; text-align: right; white-space: nowrap; }
+table.pours th:nth-child(-n+2), table.pours td:nth-child(-n+2) { text-align: left; }
+table.pours td:nth-child(2) { width: 100%; white-space: normal; }
+table.pours td.at { font-variant-numeric: tabular-nums; color: var(--muted); padding-right: 10px; }

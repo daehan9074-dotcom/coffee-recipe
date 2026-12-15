@@ -2,7 +2,7 @@
 // 내 커피 레시피 — 코만단테 기준 핸드드립 레시피 관리
 // 표준 레시피(로스팅별) → 원두별 맞춤 레시피 → 추출 타이머 → 맛 평가 → 자동 보정 제안
 
-const APP_VERSION = '2.9.0';
+const APP_VERSION = '2.9.1';
 const STORE_KEY = 'coffee-recipe-v1';
 const SYNC_KEY = 'coffee-recipe-sync2';  // 동기화 상태 (서버로 보내지 않음)
 const AUTH_KEY = 'coffee-recipe-auth';   // 로그인 정보 { token, loginId, nickname }
@@ -2332,7 +2332,8 @@ function sharedBeanCard(x) {
       ${b.history?.length ? `<span class="chip">레시피 수정 ${b.history.length}번</span>` : ''}
     </div>
     ${b.notes ? `<div class="summary">향미: ${esc(b.notes)}</div>` : ''}
-    <div class="summary">${summary(b.recipe)}</div>
+    <div class="summary">☕ ${summary(b.recipe)}</div>
+    ${b.iceRecipe ? `<div class="summary">🧊 ${summary(b.iceRecipe)}</div>` : ''}
   </div>`;
 }
 function sharedNoteCard(x) {
@@ -2341,6 +2342,23 @@ function sharedNoteCard(x) {
     <div class="row"><div class="grow title">${esc(n.beanName || '컵노트')}</div><span class="muted small">${x.mine ? '내 공유' : esc(x.nickname)}</span></div>
     ${cupNoteSummary(n)}
   </div>`;
+}
+// 공유 페이지의 레시피 카드: 핫·아이스 한 장씩 (핵심 값 → 붓기 순서와 메모 → 방법)
+function sharedRecipeCard(r, ice) {
+  const stat = (v, label) => `<div class="stat"><b>${v}</b><span>${label}</span></div>`;
+  const plan = pourPlan(r), steps = buildSteps(r).filter(s => !s.final);
+  return `<section class="card rcard ${ice ? 'ice' : 'hot'}">
+    <div class="rcard-h">${ice ? '🧊 아이스 레시피' : '☕ 핫 레시피'}</div>
+    <div class="stats three">
+      ${stat(`${r.dose}g`, '원두')}${stat(`${water(r)}g`, ice ? `물 (${ratioTxt(r)})` : '물')}${ice ? stat(r.ice > 0 ? `${r.ice}g` : '가득', '얼음') : stat(ratioTxt(r), '비율')}
+      ${stat(clicksDisp(r.clicks), `클릭 ≈${clicksToUm(r.clicks)}µm`)}${stat(`${r.temp}°C`, '물 온도')}${stat(`<span class="t">${fmtTime(r.timeMin)}~${fmtTime(r.timeMax)}</span>`, '목표 시간')}
+    </div>
+    <div class="sub-h">붓기 순서</div>
+    <table class="pours"><thead><tr><th>시작</th><th>단계</th><th>붓는 양</th><th>저울</th></tr></thead><tbody>
+      ${steps.map((s, i) => `<tr><td class="at">${fmtTime(s.at)}</td><td><b>${i ? `${i + 1}차 붓기` : '1차 · 뜸'}</b>${i ? '' : ` <span class="muted small">${r.bloomTime}초</span>`}${s.note ? `<span class="pn-note">${esc(s.note)}</span>` : ''}</td><td>${plan[i]}g</td><td><b>${s.to}g</b></td></tr>`).join('')}
+    </tbody></table>
+    ${methodHtml(r)}
+  </section>`;
 }
 function viewShared(kind, owner, id) {
   if (!sharedCache) { loadShared(); return loaderHtml('불러오는 중'); }
@@ -2363,17 +2381,9 @@ function viewShared(kind, owner, id) {
       <div class="summary">추출 ${st.count}회${st.avg ? ` · 평균 ★ ${st.avg}` : ''}</div>
     </div>
     <h2>지금 레시피</h2>
-    <div class="stats">
-      <div class="stat"><b>${r.dose}g</b><span>원두</span></div>
-      <div class="stat"><b>${water(r)}g</b><span>물 (${ratioTxt(r)})</span></div>
-      <div class="stat"><b>${clicksDisp(r.clicks)}</b><span>클릭 ≈${clicksToUm(r.clicks)}µm</span></div>
-      <div class="stat"><b>${r.temp}°</b><span>물 온도</span></div>
-    </div>
-    <div class="card small">물 붓기 ${pourTxt(r)} (뜸 ${r.bloomTime}초) · 목표 ${fmtTime(r.timeMin)}~${fmtTime(r.timeMax)}
-      ${pourNotesHtml(r)}
-      ${b.iceRecipe ? `<div class="summary">🧊 아이스: ${summary(b.iceRecipe)}</div>${pourNotesHtml(b.iceRecipe)}` : ''}
-      <div class="summary">분쇄는 내 그라인더(${esc(grinder().name)}) 클릭으로 바꿔 보여 드려요. 공유한 분의 그라인더 0점과 다를 수 있으니 µm 값을 함께 참고하세요.</div>
-    </div>
+    ${sharedRecipeCard(r, false)}
+    ${b.iceRecipe ? sharedRecipeCard(b.iceRecipe, true) : '<div class="muted small" style="margin:6px 2px">🧊 아이스 레시피는 따로 없어요.</div>'}
+    <div class="muted small" style="margin:6px 2px 12px">분쇄는 내 그라인더(${esc(grinder().name)}) 클릭으로 바꿔 보여 드려요. 그라인더마다 0점이 다를 수 있으니 µm 값을 함께 참고하세요.</div>
     ${recipeLink(b.recipeUrl)}
     ${x.mine ? '' : `<button class="btn-primary btn-block" data-act="shared-import" data-owner="${esc(x.owner)}" data-id="${esc(x.id)}">내 원두로 가져오기</button>`}
     <h2>레시피 변경 이력</h2>

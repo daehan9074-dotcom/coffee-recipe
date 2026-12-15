@@ -331,3 +331,8 @@ textarea.f.pn { display: block; width: 100%; min-height: 0; padding: 7px 10px; f
 .pn-line { font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
 .t-note { font-size: 16px; font-weight: 700; color: var(--accent); white-space: pre-wrap; overflow-wrap: anywhere; min-height: 1.4em; }
 ol.steps li .to { white-space: nowrap; }
+/* 분쇄 줄의 계산기 */
+.ed-row .gc-btn { width: auto; height: auto; padding: 5px 9px; margin-top: 4px; font-size: 12px; font-weight: 700; border-radius: 8px; white-space: nowrap; }
+.ed-row .gc-btn.on { background: var(--accent); color: #fff; }
+.gc-box { border: 1px solid var(--accent); border-radius: 12px; padding: 10px; margin: 8px 0; background: var(--surface); }
+.gc-box .grind-big b { font-size: 34px; }

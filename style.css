@@ -309,3 +309,18 @@ table.cmp tr.diff td:last-child { color: var(--warn); }
 .cmp-more > summary { font-size: 13px; color: var(--muted); cursor: pointer; padding: 6px 0; }
 /* v2.6 노트 접는 칸 */
 .cup-more > summary, .info-more > summary { cursor: pointer; padding: 2px 0; }
+
+/* v2.7 내 레시피(보기 전용)·내리는 방법 */
+.rserve { margin-bottom: 8px; }
+.rserve button { flex: 1 1 0; font-weight: 700; }
+.sub-h { font-weight: 700; margin: 14px 0 4px; font-size: 14px; }
+.method-t { white-space: pre-wrap; font-size: 14px; line-height: 1.6; }
+table.cmp.one td:last-child { color: var(--text); font-weight: 700; }
+.cmp-sub { display: block; font-size: 11px; font-weight: 400; color: var(--warn); }
+.ed-row input.pt { width: 52px; padding: 2px 4px; font-size: 12px; font-weight: 400; border-radius: 7px; margin-top: 3px; }
+.rcap-item + .rcap-item { border-top: 2px solid var(--line); margin-top: 16px; padding-top: 12px; }
+/* 분쇄도 계산기 */
+.grind-big { text-align: center; font-size: 18px; font-weight: 700; }
+.grind-big b { font-size: 46px; line-height: 1.15; margin-right: 4px; }
+.grind-big small { display: block; font-size: 12px; font-weight: 400; color: var(--muted); }
+.stats.three { grid-template-columns: repeat(3, 1fr); }

@@ -286,10 +286,26 @@ body.guest { padding-bottom: env(safe-area-inset-bottom); }
 .pour-head { display: flex; align-items: center; gap: 6px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
 .pour-head .btn-sm { padding: 6px 9px; font-size: 12px; }
 .grind-card .g-clock { font-size: 26px; font-variant-numeric: tabular-nums; color: var(--brand); }
-.mk-chips .chip.mk { border: 1px solid var(--line); background: var(--surface); padding: 6px 10px; font-size: 13px; cursor: pointer; }
-.mk-chips .chip.mk.on { background: color-mix(in srgb, var(--warn) 16%, var(--surface)); border-color: var(--warn); color: var(--warn); font-weight: 700; }
 .mk-line { color: var(--warn); }
 .prev-note { border-left: 4px solid var(--brand); margin-top: 10px; }
 .words-pick { margin-top: 14px; }
 .words-pick > summary { font-weight: 700; cursor: pointer; padding: 6px 0; }
 .ai-card { border: 1px dashed var(--accent); background: color-mix(in srgb, var(--accent) 7%, var(--surface)); }
+
+/* v2.3 — 저장한 레시피와 실제 비교 */
+.cmp-card { border-left: 4px solid var(--accent); }
+table.cmp { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; font-variant-numeric: tabular-nums; }
+table.cmp th, table.cmp td { padding: 6px 4px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+table.cmp th:first-child { text-align: left; font-weight: 400; color: var(--muted); }
+table.cmp thead th { font-size: 12px; color: var(--muted); font-weight: 400; }
+table.cmp td:last-child { color: var(--muted); }
+table.cmp tr:last-child th, table.cmp tr:last-child td { border-bottom: 0; }
+table.cmp tr.diff { background: color-mix(in srgb, var(--warn) 9%, var(--surface)); }
+table.cmp tr.diff th:first-child, table.cmp tr.diff td { color: var(--text); font-weight: 700; }
+table.cmp tr.diff td:last-child { color: var(--warn); }
+.chip.cmp-chip { background: color-mix(in srgb, var(--warn) 14%, var(--surface)); color: var(--warn); font-weight: 700; }
+.cmp-same { color: var(--good); }
+.cmp-d { color: var(--warn); }
+.cmp-more > summary { font-size: 13px; color: var(--muted); cursor: pointer; padding: 6px 0; }
+/* v2.6 노트 접는 칸 */
+.cup-more > summary, .info-more > summary { cursor: pointer; padding: 2px 0; }

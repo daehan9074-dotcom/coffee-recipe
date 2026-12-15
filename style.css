@@ -271,3 +271,25 @@ body.guest { padding-bottom: env(safe-area-inset-bottom); }
 .btn-bean .bean { width: 100%; height: 100%; animation: bean-spin .9s linear infinite; }
 .btn-primary .btn-bean { --bean: #e8c9a6; --bean-line: #6b4226; }
 @media (prefers-reduced-motion: reduce) { .bean-hop, .bean-loader .bean, .bean-shadow, .btn-bean .bean { animation-duration: 3s; } }
+
+/* v2.2 — 추출 탭·원두 상태·물 붓기·갈기·추출 노트·사진 입력 */
+.std-go { display: block; text-align: center; padding: 16px 12px; font-size: 17px; font-weight: 700; margin: 6px 0 4px; }
+.std-go small { display: block; font-size: 12px; font-weight: 400; opacity: .85; margin-top: 4px; }
+.chip.st-rest { background: #dcefd9; color: #2f6a2c; }
+.chip.st-peak { background: #fbe3b0; color: #7a4f00; }
+.chip.st-old { background: #ead9cc; color: #6b4a33; }
+.chip.st-done { background: var(--line); color: var(--muted); }
+.chip.st-nodate { background: var(--surface2); color: var(--muted); }
+.chip.no-chip { background: var(--brand); color: var(--brand-ink, #fff); font-weight: 700; }
+.st-filter button { font-size: 12px; padding: 8px 6px; }
+.pour-box { border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; margin: 8px 0; background: color-mix(in srgb, var(--accent) 5%, var(--surface)); }
+.pour-head { display: flex; align-items: center; gap: 6px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+.pour-head .btn-sm { padding: 6px 9px; font-size: 12px; }
+.grind-card .g-clock { font-size: 26px; font-variant-numeric: tabular-nums; color: var(--brand); }
+.mk-chips .chip.mk { border: 1px solid var(--line); background: var(--surface); padding: 6px 10px; font-size: 13px; cursor: pointer; }
+.mk-chips .chip.mk.on { background: color-mix(in srgb, var(--warn) 16%, var(--surface)); border-color: var(--warn); color: var(--warn); font-weight: 700; }
+.mk-line { color: var(--warn); }
+.prev-note { border-left: 4px solid var(--brand); margin-top: 10px; }
+.words-pick { margin-top: 14px; }
+.words-pick > summary { font-weight: 700; cursor: pointer; padding: 6px 0; }
+.ai-card { border: 1px dashed var(--accent); background: color-mix(in srgb, var(--accent) 7%, var(--surface)); }

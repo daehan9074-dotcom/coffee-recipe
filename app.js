@@ -2,7 +2,7 @@
 // 내 커피 레시피 — 코만단테 기준 핸드드립 레시피 관리
 // 표준 레시피(로스팅별) → 원두별 맞춤 레시피 → 추출 타이머 → 맛 평가 → 자동 보정 제안
 
-const APP_VERSION = '2.11.0';
+const APP_VERSION = '2.12.0';
 const STORE_KEY = 'coffee-recipe-v1';
 const SYNC_KEY = 'coffee-recipe-sync2';  // 동기화 상태 (서버로 보내지 않음)
 const AUTH_KEY = 'coffee-recipe-auth';   // 로그인 정보 { token, loginId, nickname }
@@ -922,7 +922,7 @@ function render() {
   document.body.classList.toggle('guest', !auth);
   if (!auth) html = viewLogin();
   else if (!p.length) html = viewHome();
-  else if (p[0] === 'share') { tab = 'share'; html = p[1] === 'bean' || p[1] === 'note' ? viewShared(p[1], p[2], p[3]) : viewShare(); }
+  else if (p[0] === 'share') { tab = 'share'; html = p[1] !== 'bean' && p[1] !== 'note' ? viewShare() : p[4] === 'get' ? viewImport(p[1], p[2], p[3]) : viewShared(p[1], p[2], p[3]); }
   else if (p[0] === 'beans') { tab = 'beans'; html = viewBeans(); }
   else if (p[0] === 'bean' && p[1] === 'new') { tab = 'beans'; html = viewBeanForm(null); }
   else if (p[0] === 'bean' && p[2] === 'edit') { tab = 'beans'; html = viewBeanForm(p[1], p[3]); }
@@ -1031,15 +1031,14 @@ function stdStart() {
 // ───────── 화면: 원두 목록·상세·등록 ─────────
 
 function viewBeans() {
-  const filter = view.beanFilter || 'using';
+  const done = view.beanFilter === 'done';   // 큰 탭 둘: 마시는 중 / 다 마심
   const all = state.beans.map(b => ({ b, stt: beanStatus(b) }));
-  const count = k => all.filter(x => x.stt === k).length;
-  const list = all.filter(x => filter === 'using' ? x.stt !== 'done' : x.stt === filter);
+  const count = k => all.filter(x => x.stt === k).length, using = all.length - count('done');
   const card = ({ b, stt }) => {
     const st = beanStats(b.id);
-    return `<div class="card tap" data-act="open-bean" data-id="${b.id}">
+    return `<div class="card tap bean-card ${done ? 'is-done' : 'is-using'}" data-act="open-bean" data-id="${b.id}">
       <div class="row"><div class="grow title">${esc(b.name)}</div>
-        ${stt === 'done' ? '' : `<button class="btn-sm" data-act="bean-archive" data-id="${b.id}">✅ 다 마심</button>`}</div>
+        <button class="btn-sm" data-act="bean-archive" data-id="${b.id}">${done ? '↩ 다시 마시기' : '다 마셨어요'}</button></div>
       <div class="muted small">${esc([b.roaster, b.origin].filter(Boolean).join(' · '))}</div>
       <div class="chips">
         ${statusChip(b)}
@@ -1051,17 +1050,16 @@ function viewBeans() {
       ${b.roastDate ? `<div class="summary">로스팅 ${b.roastDate}</div>` : ''}
     </div>`;
   };
-  const groups = filter === 'using'
-    ? STATUS_ORDER.filter(k => k !== 'done' && count(k)).map(k => `<h2>${STATUS[k].ico} ${STATUS[k].label} <span class="muted small">${count(k)} · ${STATUS[k].desc}</span></h2>${list.filter(x => x.stt === k).map(card).join('')}`).join('')
-    : list.map(card).join('');
+  const groups = STATUS_ORDER.filter(k => (k === 'done') === done && count(k)).map(k =>
+    `${done ? '' : `<h2>${STATUS[k].ico} ${STATUS[k].label} <span class="muted small">${count(k)} · ${STATUS[k].desc}</span></h2>`}${all.filter(x => x.stt === k).map(card).join('')}`).join('');
   return `
     <h1><span class="grow">🫘 내 원두</span></h1>
-    <div class="seg st-filter">
-      <button data-act="bean-filter" data-v="using" class="${filter === 'using' ? 'on' : ''}">사용 중 ${all.length - count('done')}</button>
-      ${['rest', 'peak', 'old', 'done'].map(k => `<button data-act="bean-filter" data-v="${k}" class="${filter === k ? 'on' : ''}">${STATUS[k].ico} ${STATUS[k].label} ${count(k)}</button>`).join('')}
+    <div class="bean-tabs">
+      <button data-act="bean-filter" data-v="using" class="${done ? '' : 'on'}" aria-pressed="${!done}"><span>☕ 마시는 중</span><b>${using}</b></button>
+      <button data-act="bean-filter" data-v="done" class="t-done ${done ? 'on' : ''}" aria-pressed="${done}"><span>✅ 다 마심</span><b>${count('done')}</b></button>
     </div>
-    <div class="muted small" style="margin:6px 0">상태는 로스팅 날짜에 맞춰 자동으로 바뀌어요 (디개싱 → 맛있을 때 → 오래된 원두). 다 마시면 ✅ 다 마심을 눌러 주세요.</div>
-    ${list.length ? groups : `<div class="empty">${filter === 'using' ? '+ 버튼으로 원두를 등록하세요.<br><span class="small">봉투 사진을 찍으면 이름·로스팅·향미를 자동으로 채워 드려요.</span>' : `${STATUS[filter].label} 원두가 없어요.`}</div>`}
+    <div class="muted small" style="margin:8px 2px">${done ? '다 마신 원두예요. 레시피와 노트는 그대로 남아 있고, 추출 탭에는 나오지 않아요.' : '지금 가지고 있는 원두예요. 상태는 로스팅 날짜에 맞춰 자동으로 바뀌어요.'}</div>
+    ${groups || `<div class="empty">${done ? '다 마신 원두가 아직 없어요.' : '+ 버튼으로 원두를 등록하세요.<br><span class="small">봉투 사진을 찍으면 이름·로스팅·향미를 자동으로 채워 드려요.</span>'}</div>`}
     <a class="btn fab" href="#/bean/new" style="display:flex;align-items:center;justify-content:center">+</a>
   `;
 }
@@ -1099,6 +1097,7 @@ function viewBean(id) {
   const hint = ageHint(b), sv = view.rserve === 'ice' ? 'ice' : 'hot';   // 아래 '내 레시피'에서 보고 있는 쪽으로 추출
   return `
     <h1><a href="#/beans" class="btn-ghost">‹</a><span class="grow">${esc(b.name)}</span><a class="btn btn-sm" href="#/bean/${id}/edit">편집</a></h1>
+    ${b.archived ? '<div class="done-bar">✅ 다 마신 원두예요</div>' : ''}
     <div class="card">
       <div class="chips">
         ${statusChip(b)}
@@ -1112,7 +1111,7 @@ function viewBean(id) {
       <div class="summary">추출 ${st.count}번${st.avg ? ` · 평균 ★ ${st.avg}` : ''}</div>
     </div>
     ${hint ? `<div class="hint">${esc(hint)}</div>` : ''}
-    ${b.from ? `<div class="hint">🌍 ${esc(b.from.nickname)}님이 공유한 레시피에서 시작했어요.</div>` : ''}
+    ${b.from ? `<div class="hint">🌍 ${esc(b.from.nickname)}님이 공유한 ${b.from.info ? '원두 정보로 등록했어요' : '레시피에서 시작했어요'}.</div>` : ''}
     <button class="btn-primary btn-block" data-act="brew-go" data-id="${id}" data-serve="${sv}">${sv === 'ice' ? '🧊 아이스' : '☕ 핫'} 레시피로 ${st.count + 1}차 추출하기</button>
     <button class="btn-block" data-act="note-direct" data-id="${id}" data-serve="${sv}" style="margin-top:8px">📓 타이머 없이 ${st.count + 1}차 노트 쓰기</button>
 
@@ -1141,7 +1140,7 @@ function viewBean(id) {
     </div>
 
     <div class="btns" style="margin-top:24px">
-      <button data-act="bean-archive" data-id="${id}">${b.archived ? '사용 중으로 되돌리기' : '✅ 다 마심'}</button>
+      <button data-act="bean-archive" data-id="${id}">${b.archived ? '↩ 다시 마시기' : '✅ 다 마셨어요'}</button>
       <button class="btn-danger" data-act="bean-delete" data-id="${id}">삭제</button>
     </div>
   `;
@@ -2463,6 +2462,7 @@ function sharedBeanCard(x) {
     ${b.notes ? `<div class="summary">향미: ${esc(b.notes)}</div>` : ''}
     <div class="summary">☕ ${summary(b.recipe)}</div>
     ${b.iceRecipe ? `<div class="summary">🧊 ${summary(b.iceRecipe)}</div>` : ''}
+    ${importBtn(x, 'btn-sm')}
   </div>`;
 }
 function sharedNoteCard(x) {
@@ -2470,6 +2470,7 @@ function sharedNoteCard(x) {
   return `<div class="card tap" data-act="open-shared" data-kind="note" data-owner="${esc(x.owner)}" data-id="${esc(x.id)}">
     <div class="row"><div class="grow title">${esc(n.beanName || '컵노트')}</div><span class="muted small">${x.mine ? '내 공유' : esc(x.nickname)}</span></div>
     ${cupNoteSummary(n)}
+    ${importBtn(x, 'btn-sm')}
   </div>`;
 }
 // 공유 페이지의 레시피 카드: 핫·아이스 한 장씩 (핵심 값 → 붓기 순서와 메모 → 방법)
@@ -2509,28 +2510,131 @@ function viewShared(kind, owner, id) {
       ${b.notes ? `<div class="summary">향미 노트: ${esc(b.notes)}</div>` : ''}
       <div class="summary">추출 ${st.count}회${st.avg ? ` · 평균 ★ ${st.avg}` : ''}</div>
     </div>
+    ${importBtn(x)}
     <h2>지금 레시피</h2>
     ${sharedRecipeCard(r, false)}
     ${b.iceRecipe ? sharedRecipeCard(b.iceRecipe, true) : '<div class="muted small" style="margin:6px 2px">🧊 아이스 레시피는 따로 없어요.</div>'}
     <div class="muted small" style="margin:6px 2px 12px">분쇄는 내 그라인더(${esc(grinder().name)}) 클릭으로 바꿔 보여 드려요. 그라인더마다 0점이 다를 수 있으니 µm 값을 함께 참고하세요.</div>
     ${recipeLink(b.recipeUrl)}
-    ${x.mine ? '' : `<button class="btn-primary btn-block" data-act="shared-import" data-owner="${esc(x.owner)}" data-id="${esc(x.id)}">내 원두로 가져오기</button>`}
+    ${importBtn(x)}
     <h2>레시피 변경 이력</h2>
     <div class="card">${historyHtml(b, { ro: true, brews })}</div>
     <h2>추출 기록</h2>
     ${brews.length ? brews.map(y => brewCard(y, brews)).join('') : '<div class="muted small">추출 기록이 없어요.</div>'}
   `;
 }
-function importShared(owner, id) {
-  const x = sharedItem('bean', owner, id);
-  if (!x) return;
-  const s = x.data.bean;
-  const b = newBean({ name: s.name, roaster: s.roaster || '', origin: s.origin || '', process: s.process || 'washed', roast: s.roast, roastKnown: s.roastKnown !== false, roastDate: '', notes: s.notes || '', recipeUrl: s.recipeUrl || '' });
-  b.recipe = { ...s.recipe };
-  if (s.iceRecipe) b.iceRecipe = { ...s.iceRecipe };
-  b.start = { at: b.created, recipe: { ...s.recipe }, label: `${x.nickname}님 공유 레시피` };
-  b.from = { nickname: x.nickname, id: s.id };
-  save(); toast('내 원두로 가져왔어요. 로스팅 날짜를 넣어 주세요'); go('/bean/' + b.id);
+// ── 공유 가져오기 (#/share/<bean|note>/<주인>/<id>/get) ──
+// 원두 정보·핫·아이스 레시피 중 고른 것만, 새 원두로 등록하거나 이미 있는 내 원두에 넣는다.
+// 남이 올린 값이라 숫자는 범위 안으로, 글은 길이를 잘라 받는다. 갈기 시간(grindPerG)은 사람마다 달라 가져오지 않는다.
+const cutText = (v, n) => (typeof v === 'string' || typeof v === 'number' ? String(v) : '').trim().slice(0, n);
+function safeRecipe(r) {
+  if (!r || typeof r !== 'object') return null;
+  const o = {};
+  for (const f of FIELDS) {
+    if (f.virtual) continue;
+    const v = parseFloat(r[f.k]); if (!isFinite(v)) return null;
+    o[f.k] = clamp(f.k === 'pours' ? Math.round(v) : r2(v), f.min, f.max);
+  }
+  const nums = (a, lo, hi) => Array.isArray(a) && a.length === o.pours && a.every(v => isFinite(v) && +v >= lo) ? a.map(v => Math.min(hi, Math.round(+v))) : null;
+  const amts = nums(r.pourAmts, 1, 400), at = nums(r.pourAt, 0, 600);
+  if (amts) o.pourAmts = amts;
+  if (at) o.pourAt = at;
+  if (r.ice > 0) setIce(o, +r.ice);
+  if (Array.isArray(r.pourNotes)) o.pourNotes = r.pourNotes.map(x => cutText(x, 300));
+  for (const [k, n] of [['dripper', 80], ['grindNote', 120], ['method', 3000]]) o[k] = cutText(r[k], n);
+  return cleanRec(o);
+}
+// 공유 항목 → 가져올 수 있는 것. 컵노트는 커피 정보 + 그때 내린 레시피(핫/아이스 중 하나, 카페 커피면 없음)
+function sharedSource(x) {
+  const s = x.kind === 'note' ? x.data.note : x.data.bean, note = x.kind === 'note';
+  const info = {
+    name: cutText(note ? s.beanName : s.name, 100), roaster: cutText(note ? s.cafe : s.roaster, 100), origin: cutText(note ? s.region : s.origin, 200),
+    roast: ROASTS.includes(s.roast) ? s.roast : '', roastKnown: !note && s.roastKnown !== false,
+    process: Object.hasOwn(PROCESS, s.process || '') ? s.process : '', notes: cutText(note ? s.providedText : s.notes, 500), recipeUrl: note ? '' : safeUrl(s.recipeUrl),
+  };
+  const brewed = note ? safeRecipe(s.brew?.recipe) : null, ice = s.serve === 'ice';
+  return { info, hot: note ? (ice ? null : brewed) : safeRecipe(s.recipe), ice: note ? (ice ? brewed : null) : safeRecipe(s.iceRecipe) };
+}
+const importedBean = x => state.beans.find(b => b.from?.id === x.id || b.history.some(h => h.from?.id === x.id));
+function importBtn(x, cls = 'btn-primary btn-block') {
+  if (x.mine) return '';
+  return `<button class="${cls}" style="margin-top:10px" data-act="share-get" data-kind="${esc(x.kind)}" data-owner="${esc(x.owner)}" data-id="${esc(x.id)}">⬇️ 내 원두로 가져오기</button>${importedBean(x) ? ' <span class="chip">✓ 가져온 적 있음</span>' : ''}`;
+}
+const INFO_ROWS = [['name', '이름'], ['roaster', '로스터리'], ['origin', '산지·품종'], ['roast', '로스팅'], ['process', '가공'], ['notes', '향미 노트'], ['recipeUrl', '레시피 링크']];
+const infoVal = (o, k) => k === 'roast' ? (o.roast ? roastLabel(o) : '') : k === 'process' ? PROCESS[o.process]?.label || '' : o[k] || '';
+// 내 원두와 다른 정보만. 내 칸이 비었거나 로스팅을 모르던 경우에만 미리 골라 둔다 (적어 둔 값을 말없이 바꾸지 않게)
+function infoDiffs(b, info) {
+  return INFO_ROWS.filter(([k]) => info[k] && infoVal(b, k) !== infoVal(info, k))
+    .map(([k, label]) => ({ k, label, mine: infoVal(b, k), next: infoVal(info, k), on: view.imp.f[k] ?? (k === 'roast' ? b.roastKnown === false && info.roastKnown : !infoVal(b, k)) }));
+}
+// 내 원두에 넣을 레시피 (내 갈기 시간은 그대로)
+function importRecipe(b, sv, rec) { const g = beanRecipe(b, sv).grindPerG; return g > 0 ? { ...rec, grindPerG: g } : { ...rec }; }
+function viewImport(kind, owner, id) {
+  if (!sharedCache) { loadShared(); return loaderHtml('불러오는 중'); }
+  const x = sharedItem(kind, owner, id), back = `#/share/${esc(kind)}/${esc(owner)}/${esc(id)}`;
+  if (!x || x.mine) return `<h1><a href="#/share" class="btn-ghost">‹</a>공유</h1><div class="empty">공유가 내려갔거나 찾을 수 없어요.</div>`;
+  const src = sharedSource(x), got = importedBean(x), same = state.beans.find(b => src.info.name && normName(b.name) === normName(src.info.name));
+  if (!view.imp) view.imp = { to: 'new', bean: (got || same || state.beans.find(b => !b.archived) || state.beans[0])?.id || '', info: true, hot: !!src.hot, ice: !!src.ice, f: {} };
+  const m = view.imp, b = m.to === 'bean' ? beanById(m.bean) : null;
+  if (!b) m.to = 'new';
+  const isNew = m.to === 'new', diffs = b ? infoDiffs(b, src.info) : [];
+  const check = (k, title, text, off) => `<label class="sug"><input type="checkbox" data-act="imp-on" data-k="${k}" ${m[k] || off ? 'checked' : ''} ${off ? 'disabled' : ''}><span><b>${title}</b><small>${text}</small></span></label>`;
+  const recipeCmp = (sv, title) => {
+    if (!b || !m[sv] || !src[sv]) return '';
+    const cur = beanRecipe(b, sv), next = importRecipe(b, sv, src[sv]);
+    return `<h2>${title} 비교</h2><div class="card cmp-card">${sameRecipe(cur, next) ? '<div class="summary cmp-same">✓ 지금 내 레시피와 같아요</div>' : cmpTableHtml({ rows: recipeRows(cur, next), head: ['지금', '가져올 값', '차이'] }) + methodHtml(next)}</div>`;
+  };
+  const infoText = INFO_ROWS.filter(([k]) => k !== 'recipeUrl').map(([k]) => infoVal(src.info, k)).filter(Boolean).join(' · ');
+  return `
+    <h1><a href="${back}" class="btn-ghost">‹</a><span class="grow">가져오기</span></h1>
+    <div class="muted small">🌍 ${esc(x.nickname)}님의 ${kind === 'note' ? '컵노트' : '원두'} · ${esc(src.info.name || '이름 없는 커피')}</div>
+    ${got ? `<div class="hint">전에 <a href="#/bean/${esc(got.id)}">${esc(got.name)}</a>에 가져온 적이 있어요.</div>` : same ? `<div class="hint">내 원두에 같은 이름(${esc(same.name)})이 있어요. 거기에 넣으려면 '내 원두에 넣기'를 고르세요.</div>` : ''}
+    <h2>어디에 넣을까요?</h2>
+    <div class="seg"><button data-act="imp-to" data-v="new" class="${isNew ? 'on' : ''}">새 원두로 등록</button><button data-act="imp-to" data-v="bean" class="${isNew ? '' : 'on'}" ${state.beans.length ? '' : 'disabled'}>내 원두에 넣기</button></div>
+    ${b ? `<select class="f" data-act="imp-bean" style="margin-top:8px">${[...state.beans].sort((p, q) => !!p.archived - !!q.archived).map(y => `<option value="${esc(y.id)}" ${y.id === b.id ? 'selected' : ''}>${esc(y.name)}${y.archived ? ' (다 마심)' : ''}</option>`).join('')}</select>` : ''}
+    <h2>무엇을 가져올까요?</h2>
+    <div class="card">
+      ${check('info', '🫘 원두 정보', esc(infoText) || '적힌 정보가 없어요', isNew)}
+      ${src.hot ? check('hot', '☕ 핫 레시피', summary(src.hot)) : ''}
+      ${src.ice ? check('ice', '🧊 아이스 레시피', summary(src.ice)) : ''}
+      ${!src.hot && !src.ice ? '<div class="muted small" style="padding-top:8px">이 컵노트에는 내린 레시피가 없어 커피 정보만 가져와요.</div>' : ''}
+      ${isNew && !(m.hot && src.hot) ? `<div class="muted small" style="padding-top:8px">핫 레시피는 ${ROAST_LABEL[src.info.roast || 'medium']} 표준으로 시작해요.</div>` : ''}
+    </div>
+    ${b && m.info ? `<h2>원두 정보 비교</h2><div class="card">${diffs.length ? `<div class="muted small">체크한 칸만 바뀌어요. 비어 있던 칸은 미리 골라 뒀어요.</div>${diffs.map(y => `<label class="sug"><input type="checkbox" data-act="imp-f" data-k="${y.k}" ${y.on ? 'checked' : ''}><span><b>${y.label}</b><small>${esc(y.mine || '비어 있음')} → ${esc(y.next)}</small></span></label>`).join('')}` : '<div class="summary cmp-same">✓ 내 원두 정보와 같아요</div>'}</div>` : ''}
+    ${recipeCmp('hot', '☕ 핫 레시피')}
+    ${b && m.hot && src.hot && !(m.ice && src.ice) && !b.iceRecipe ? '<div class="muted small">이 원두는 아이스를 따로 저장하지 않아서 아이스도 핫과 함께 바뀌어요.</div>' : ''}
+    ${recipeCmp('ice', '🧊 아이스 레시피')}
+    <div class="muted small" style="margin:8px 2px">분쇄는 내 그라인더(${esc(grinder().name)}) 클릭으로 바꿔 보여 드려요. 로스팅 날짜는 봉투마다 달라 가져오지 않아요.${b ? ' 바뀐 레시피는 변경 이력에서 되돌릴 수 있어요.' : ''}</div>
+    <button class="btn-primary btn-block" data-act="imp-do" data-kind="${esc(kind)}" data-owner="${esc(owner)}" data-id="${esc(id)}">${b ? `'${esc(b.name)}'에 넣기` : '새 원두로 등록하기'}</button>
+  `;
+}
+function doImport(kind, owner, id) {
+  const x = sharedItem(kind, owner, id), m = view.imp;
+  if (!x || !m) return;
+  const src = sharedSource(x), from = { nickname: x.nickname, id: x.id }, hot = m.hot && src.hot, ice = m.ice && src.ice;
+  if (m.to === 'new') {
+    const b = newBean({ ...src.info, name: src.info.name || '이름 없는 원두', process: src.info.process || 'washed', roast: src.info.roast || 'medium', roastDate: '', rec: { hot: hot || null, ice: null } });
+    if (hot) b.start.label = `${x.nickname}님 공유 레시피`;
+    if (ice && !sameRecipe(ice, b.recipe)) changeRecipe(b, 'ice', ice, `아이스 ${x.nickname}님 공유 레시피`, { base: 1 });
+    b.from = hot || ice ? from : { ...from, info: 1 };
+    save(); toast('내 원두로 가져왔어요. 로스팅 날짜를 넣어 주세요'); go('/bean/' + b.id, true); return;
+  }
+  const b = beanById(m.bean); if (!b) return;
+  const done = [];
+  if (m.info) {
+    const picked = infoDiffs(b, src.info).filter(y => y.on);
+    picked.forEach(({ k }) => { b[k] = src.info[k]; if (k === 'roast') b.roastKnown = src.info.roastKnown; });
+    if (picked.length) done.push(`원두 정보 ${picked.length}칸`);
+  }
+  for (const [sv, rec] of [['hot', hot], ['ice', ice]]) {   // 핫 먼저: 아이스는 바뀐 핫과 견줘 따로 저장할지 정해짐
+    if (!rec) continue;
+    const cur = beanRecipe(b, sv), next = importRecipe(b, sv, rec), lbl = sv === 'ice' ? '아이스' : '핫';
+    if (sameRecipe(cur, next)) continue;
+    changeRecipe(b, sv, next, `${sv === 'ice' ? '아이스 ' : ''}${x.nickname}님 공유 레시피로 맞춤: ${diffText(cur, next)}`, { base: 1, from });
+    done.push(`${lbl} 레시피`);
+  }
+  if (!done.length) { toast('바뀔 내용이 없어요. 가져올 것을 골라 주세요'); return; }
+  save(); sharedCache = b.shared ? null : sharedCache; toast(`${done.join('·')}를 가져왔어요`); go('/bean/' + b.id, true);
 }
 
 // ───────── 컵노트 ─────────
@@ -2734,6 +2838,7 @@ function viewSharedNote(x) {
   return `
     <h1><a href="#/share" class="btn-ghost">‹</a><span class="grow">${esc(n.beanName || '컵노트')}</span></h1>
     <div class="muted small">🌍 ${x.mine ? '내가 공유한 컵노트' : `${esc(x.nickname)}님의 컵노트`} · ${fmtDT(n.at)}</div>
+    ${importBtn(x)}
     ${n.brew ? noteBrewHtml(n.brew, n) : ''}
     ${noteDetailHtml(n, true)}
   `;
@@ -3083,7 +3188,7 @@ document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]');
   if (!el) return;
   const a = el.dataset.act, d = el.dataset;
-  if (el.tagName === 'SELECT' || (el.tagName === 'INPUT' && el.type === 'checkbox' && !['sug', 'keep-snap', 'save-as-bean', 'form-recalc', 'roast-on', 'tune-sug', 'cause', 'tune-both', 'bn-care', 'bean-share', 'note-share', 'nf-shared', 'form-useai'].includes(a))) return;
+  if (el.tagName === 'SELECT' || (el.tagName === 'INPUT' && el.type === 'checkbox' && !['sug', 'keep-snap', 'save-as-bean', 'form-recalc', 'roast-on', 'tune-sug', 'cause', 'tune-both', 'bn-care', 'bean-share', 'note-share', 'nf-shared', 'form-useai', 'imp-on', 'imp-f'].includes(a))) return;
 
   switch (a) {
     case 'open-bean': go('/bean/' + d.id); break;
@@ -3207,7 +3312,7 @@ document.addEventListener('click', e => {
       if (!sameRecipe(base, session.base)) { session.base = { ...base }; session.recipe = { ...base }; }
       session.serve = d.v; rerender(); break;
     }
-    case 'bean-archive': { const b = beanById(d.id); b.archived = !b.archived; save(); toast(b.archived ? `'${b.name}' 다 마심으로 옮겼어요` : '사용 중으로 옮겼어요'); rerender(); break; }
+    case 'bean-archive': { const b = beanById(d.id); b.archived = !b.archived; save(); toast(b.archived ? `'${b.name}' 다 마심으로 옮겼어요` : `'${b.name}' 마시는 중으로 옮겼어요`); rerender(); break; }
     case 'bean-delete': {
       if (!confirm('원두를 삭제할까요? (추출 기록은 남아요)')) return;
       state.beans = state.beans.filter(b => b.id !== d.id); save(); go('/beans', true); break;
@@ -3306,7 +3411,11 @@ document.addEventListener('click', e => {
     case 'share-kind': view.shareKind = d.v; rerender(); break;
     case 'share-reload': loadShared(true); rerender(); break;
     case 'open-shared': go(`/share/${d.kind}/${d.owner}/${d.id}`); break;
-    case 'shared-import': importShared(d.owner, d.id); break;
+    case 'share-get': go(`/share/${d.kind}/${d.owner}/${d.id}/get`); break;
+    case 'imp-to': view.imp.to = d.v; rerender(); break;
+    case 'imp-on': view.imp[d.k] = el.checked; rerender(); break;
+    case 'imp-f': view.imp.f[d.k] = el.checked; break;
+    case 'imp-do': doImport(d.kind, d.owner, d.id); break;
 
     case 'open-note': go('/note/' + d.id); break;
     case 'notes-mode': view.notesMode = d.v; rerender(); break;
@@ -3401,6 +3510,7 @@ document.addEventListener('change', e => {
     else s[d.k] = parseFloat(el.value) || 0;
   }
   else if (d.act === 'log-filter') { view.filter = el.value; rerender(); }
+  else if (d.act === 'imp-bean') { view.imp.bean = el.value; view.imp.f = {}; rerender(); }
   else if (d.act === 'share-who') { view.shareWho = el.value; rerender(); }
   else if (d.act === 'cf-bean') {
     const b = beanById(el.value), x = view.cf[d.s];

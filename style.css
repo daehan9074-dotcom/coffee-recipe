@@ -281,7 +281,6 @@ body.guest { padding-bottom: env(safe-area-inset-bottom); }
 .chip.st-done { background: var(--line); color: var(--muted); }
 .chip.st-nodate { background: var(--surface2); color: var(--muted); }
 .chip.no-chip { background: var(--brand); color: var(--brand-ink, #fff); font-weight: 700; }
-.st-filter button { font-size: 12px; padding: 8px 6px; }
 .pour-box { border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; margin: 8px 0; background: color-mix(in srgb, var(--accent) 5%, var(--surface)); }
 .pour-head { display: flex; align-items: center; gap: 6px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
 .pour-head .btn-sm { padding: 6px 9px; font-size: 12px; }
@@ -366,3 +365,15 @@ table.pours td.at { font-variant-numeric: tabular-nums; color: var(--muted); pad
 .carebox ul { margin: 4px 0 0; padding-left: 18px; }
 .carebox li { padding: 3px 0; }
 .care-line { display: block; color: var(--warn); font-weight: 700; font-size: 14px; white-space: pre-wrap; margin-top: 3px; }
+/* v2.12 원두: 마시는 중 / 다 마심 */
+.bean-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.bean-tabs button { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 14px; font-size: 16px; font-weight: 700; border: 2px solid var(--line); background: var(--surface); color: var(--muted); }
+.bean-tabs button b { font-size: 22px; line-height: 1; }
+.bean-tabs button.on { background: var(--brand); border-color: var(--brand); color: var(--brand-ink); }
+.bean-tabs button.t-done.on { background: var(--muted); border-color: var(--muted); color: var(--bg); }
+.bean-card.is-using { border-left: 5px solid var(--brand); }
+.bean-card.is-done { border-left: 5px solid var(--muted); background: var(--surface2); }
+.bean-card.is-done .title { color: var(--muted); }
+.bean-card.is-done .chip:not(.st-done) { opacity: .65; }
+.bean-card.is-done .btn-sm { background: var(--surface); }
+.done-bar { background: var(--muted); color: var(--bg); font-weight: 700; padding: 9px 14px; border-radius: 10px; margin-bottom: 10px; }

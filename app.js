@@ -2,7 +2,7 @@
 // 내 커피 레시피 — 코만단테 기준 핸드드립 레시피 관리
 // 표준 레시피(로스팅별) → 원두별 맞춤 레시피 → 추출 타이머 → 맛 평가 → 자동 보정 제안
 
-const APP_VERSION = '2.10.0';
+const APP_VERSION = '2.11.0';
 const STORE_KEY = 'coffee-recipe-v1';
 const SYNC_KEY = 'coffee-recipe-sync2';  // 동기화 상태 (서버로 보내지 않음)
 const AUTH_KEY = 'coffee-recipe-auth';   // 로그인 정보 { token, loginId, nickname }
@@ -571,6 +571,10 @@ const CAUSES = [
   { k: 'noMix',     t: '서버를 섞지 않고 따랐다', next: '따르기 전에 서버를 두세 번 돌려 섞으세요', at: 'end', f: ['strong', 'flat'] },
 ];
 const CAUSE = Object.fromEntries(CAUSES.map(c => [c.k, c]));
+function flawScore(flaws) {
+  const ex = e => flaws.some(k => FLAW[k]?.ex === e);
+  return { balance: ex('under') && !ex('over') ? -1 : ex('over') && !ex('under') ? 1 : 0, strength: ex('weak') && !ex('strong') ? -1 : ex('strong') && !ex('weak') ? 1 : 0 };
+}
 const causesOf = (ks, flaws) => CAUSES.filter(c => (ks || []).includes(c.k) && (!flaws || c.f.some(k => flaws.includes(k))));
 const TUNE_CAP = { clicks: 2, temp: 2, ratio: 1, bloomWater: 10, bloomTime: 10, pours: 1 };
 
@@ -676,19 +680,21 @@ function flawWhyHtml(t, f) {
     <div class="btns"><button data-act="flaw-off" data-k="${f.k}">선택 취소</button><button class="btn-primary" data-act="flaw-done">다 골랐어요</button></div></div>`;
 }
 // 수정안 위쪽: 이번에 이렇게 내렸다 → 다음에는 이렇게
+const planFixHtml = list => list.map(c => `<div class="plan-fix"><div class="muted small">이번: ${c.t}</div><b>다음: ${c.next}</b></div>`).join('');
 function tuneFixHtml(t) {
   const list = causesOf(t.causes, t.flaws);
   if (!t.flaws.length) return '';
   if (!list.length) return '<div class="muted small">체크한 원인이 없어서 레시피 값을 고쳐요.</div>';
-  return `${list.map(c => `<div class="plan-fix"><div class="muted small">이번: ${c.t}</div><b>다음: ${c.next}</b></div>`).join('')}
+  return `${planFixHtml(list)}
     <label class="sug"><input type="checkbox" data-act="tune-both" ${t.both ? 'checked' : ''}><span><b>레시피도 함께 고치기</b><small>${t.both ? '위 내용과 함께 아래 값도 바꿔요' : '지금은 내리는 방법만 고치고 레시피 값은 그대로 둬요'}</small></span></label>`;
 }
 // 다음 추출 화면의 주의 문구 (bean.care = { at, flaws, causes }, 다음 노트를 저장하면 새로 바뀜)
-function makeCare(t) {
+function makeCare(t, brewId) {
   const list = t ? causesOf(t.causes, t.flaws) : [];
-  return list.length ? { at: Date.now(), flaws: [...t.flaws], causes: list.map(c => c.k) } : null;
+  return list.length ? { at: Date.now(), flaws: [...t.flaws], causes: list.map(c => c.k), ...(brewId ? { brewId } : {}) } : null;
 }
-function setCare(b, t) { const c = makeCare(t); if (c) b.care = c; else delete b.care; }
+const careFrom = (b, x) => !!b?.care && (b.care.brewId ? b.care.brewId === x.id : Math.abs(b.care.at - x.at) < 5000);   // 이 추출에서 나온 주의 문구인가
+function setCare(b, t, brewId) { const c = makeCare(t, brewId); if (c) b.care = c; else delete b.care; }
 const careOf = b => b?.care ? causesOf(b.care.causes) : [];
 const careText = (b, at) => careOf(b).filter(c => c.at === at).map(c => `⚠️ ${c.next}`).join('\n');
 const careLine = text => text ? `<span class="care-line">${esc(text)}</span>` : '';
@@ -894,6 +900,7 @@ function ctxServe(ctx) {
 function activeTune() {
   if (location.hash.startsWith('#/rate')) return session && session.tune;
   if (location.hash.startsWith('#/tune')) return view.tune;
+  if (location.hash.startsWith('#/note')) return view.bn && view.bn.tune;
   return null;
 }
 
@@ -1807,12 +1814,10 @@ function saveRate() {
   };
   if (s.tune) {
     // 체크리스트로 평가하면 밸런스·농도는 고른 맛에서 추려 기록 (기록 카드·시트용)
-    const ex = e => flaws.some(k => FLAW[k].ex === e);
     brew.flaws = flaws;
     const ck = causesOf(s.tune.causes, flaws).map(c => c.k);
     if (ck.length) brew.causes = ck;
-    brew.balance = ex('under') && !ex('over') ? -1 : ex('over') && !ex('under') ? 1 : 0;
-    brew.strength = ex('weak') && !ex('strong') ? -1 : ex('strong') && !ex('weak') ? 1 : 0;
+    Object.assign(brew, flawScore(flaws));
   }
   let target = bean;
   if (!bean && fb.saveAsBean) {
@@ -1823,7 +1828,7 @@ function saveRate() {
     if (roastOn) bean.roast = rs.to;
     changeRecipe(bean, s.serve, next, (flaws.length ? `맛 체크(${flawText(flaws)}) → ` : '') + applied, { brewId: brew.id });
   }
-  if (target) setCare(target, s.tune);
+  if (target) setCare(target, s.tune, brew.id);
   state.brews.unshift(brew);
   const note = { ...cleanNote(s.nf), id: 'n_' + brew.id, at: brew.at, brewId: brew.id, beanId: brew.beanId, beanName: brew.beanName, one: 1 };
   state.notes = [note, ...(state.notes || [])];
@@ -2716,7 +2721,7 @@ function viewNote(id) {
   return `
     <h1><a href="#/notes" class="btn-ghost">‹</a><span class="grow">${esc(n.beanName || '컵노트')}</span><a class="btn btn-sm" href="#/note/${id}/edit">편집</a></h1>
     <div class="muted small">${fmtDT(n.at)}${n.beanId && beanById(n.beanId) ? ` · <a href="#/bean/${n.beanId}">내 원두 보기 ›</a>` : ''}</div>
-    ${noteBrewHtml(brewOf(n), n)}
+    ${noteBrewHtml(brewOf(n), n)}${brewOf(n) ? `<a class="btn btn-block" style="text-align:center;margin-bottom:10px" href="#/note/${id}/edit">✏️ 맛 평가·잘못 내린 점 고치기</a>` : ''}
     ${noteDetailHtml(n)}
     ${sameCoffeeHtml(n)}
     <h2>🌍 공유</h2>
@@ -2806,6 +2811,22 @@ function noteCoffeeHtml(f) {
 }
 const noteShareHtml = f => `<label class="sug"><input type="checkbox" data-act="nf-shared" ${f.shared ? 'checked' : ''}><span><b>이 노트를 공유 페이지에 올리기</b><small>다른 사용자가 맛·향미·메모와 내린 레시피를 볼 수 있어요</small></span></label>`;
 
+// 지난 추출의 맛 평가·잘못 내린 점 고치기 (b = view.bn)
+function noteTasteHtml(b, bean, no) {
+  const t = b.tune, list = t ? causesOf(t.causes, t.flaws) : [];
+  const seg = (k, opts, cls = '') => `<div class="seg ${cls}">${opts.map(([v, l]) => `<button data-act="bn-fb" data-k="${k}" data-v="${v}" class="${b[k] === v ? 'on' : ''} ${v < 0 ? 'neg' : v > 0 ? 'pos' : ''}">${l}</button>`).join('')}</div>`;
+  return `<h2>맛 평가</h2>
+    ${t ? `<label class="f row"><span class="grow">맛이 아쉬운 부분 <span class="muted">(여러 개 선택)</span></span><button class="btn-ghost small" data-act="tune-close">밸런스·농도로 평가 ›</button></label>
+    ${tuneChecklistHtml(t)}
+    <div id="tune-plan">${list.length ? `<label class="f">${no ? `${no}차에서 ` : ''}잘못 내린 점과 다음에 할 일</label>
+      <div class="card">${planFixHtml(list)}
+      ${bean ? `<label class="sug"><input type="checkbox" data-act="bn-care" ${b.care ? 'checked' : ''}><span><b>다음 추출 화면에 주의 문구로 보여 주기</b><small>${bean.care && b.care && !b.careOwn ? '지금 떠 있는 주의 문구를 이 내용으로 바꿔요' : '레시피 값은 바꾸지 않아요'}</small></span></label>` : ''}</div>` : ''}</div>`
+    : `<button class="btn-block tune-btn" data-act="tune-open">😕 맛이 아쉬웠어요 · 잘못 내린 점 체크</button>
+    <label class="f">맛 밸런스</label>${seg('balance', BAL, 'bal')}
+    <label class="f">농도 (바디감)</label>${seg('strength', STR)}`}
+    <label class="f">뜸 들일 때 부풀기 <span class="muted">(선택)</span></label>${seg('bloom', BLOOM)}`;
+}
+
 // 작성·편집
 function viewNoteForm(id) {
   const n = id !== 'new' ? (state.notes || []).find(x => x.id === id) : null;
@@ -2815,7 +2836,12 @@ function viewNoteForm(id) {
     view.nf = n ? { ...newNoteDraft(null), field: 'mine', ...structuredClone(n) } : newNoteDraft(null);
     if (x) {
       absorbBrew(view.nf, x);
-      view.bn = { effect: x.effect || '', rating: x.rating || 0, time: x.time || 0, grind: x.grindDone || null, plan: { ...(x.plan || x.recipe) }, actual: { ...x.recipe } };
+      view.bn = { effect: x.effect || '', rating: x.rating || 0, time: x.time || 0, grind: x.grindDone || null, plan: { ...(x.plan || x.recipe) }, actual: { ...x.recipe },
+        balance: x.balance || 0, strength: x.strength || 0, bloom: x.bloom ?? null,
+        tune: x.flaws?.length ? { ...newTune(), flaws: [...x.flaws], causes: [...(x.causes || [])] } : null };
+      const bean = beanById(x.beanId);   // 주의 문구: 이 추출의 것이 떠 있거나, 이번에 처음 원인을 적는 경우(더 나중 것이 없을 때) 켜 둠
+      view.bn.careOwn = careFrom(bean, x);
+      view.bn.care = view.bn.careOwn || (!x.causes?.length && (!bean?.care || bean.care.at < x.at));
     }
   }
   const f = view.nf;
@@ -2827,7 +2853,8 @@ function viewNoteForm(id) {
     <h2>추출할 때 설정값</h2>
     ${actualEditorHtml(actualCtx(), x.beanId ? '저장' : '정한 값')}
     ${cmpCardHtml({ plan: b.plan, recipe: b.actual, time: b.time, grindDone: b.grind, beanId: x.beanId }, b.effect, 'bn')}
-    ${mistakeText(x) ? `<div class="summary mk-line">⚠️ 전에 적은 실수: ${esc(mistakeText(x))}</div>` : ''}
+    ${mistakeText({ ...x, causes: [] }) ? `<div class="summary mk-line">⚠️ 전에 적은 실수: ${esc(mistakeText({ ...x, causes: [] }))}</div>` : ''}
+    ${noteTasteHtml(b, beanById(x.beanId), no)}
     <label class="f">만족도</label>
     <div class="stars">${[1, 2, 3, 4, 5].map(v => `<button data-act="bn-rate" data-v="${v}" class="${b.rating >= v ? 'on' : ''}">★</button>`).join('')}</div>
     ${noteFlavorHtml(f)}
@@ -2905,7 +2932,14 @@ function saveNote() {
     state.notes[i] = { ...state.notes[i], ...data };
     const n = state.notes[i], x = brewOf(n), b = view.bn;
     if (x && b) {
-      Object.assign(x, { grindDone: b.grind, effect: b.effect.trim(), rating: b.rating || null, time: b.time || null });
+      Object.assign(x, { grindDone: b.grind, effect: b.effect.trim(), rating: b.rating || null, time: b.time || null, balance: b.balance, strength: b.strength, bloom: b.bloom });
+      const flaws = b.tune ? [...b.tune.flaws] : [], causes = b.tune ? causesOf(b.tune.causes, flaws).map(c => c.k) : [];
+      if (flaws.length) Object.assign(x, { flaws }, flawScore(flaws)); else delete x.flaws;
+      if (causes.length) x.causes = causes; else delete x.causes;
+      const bean = beanById(x.beanId);
+      if (bean && causes.length && b.care) {
+        if (!b.careOwn || JSON.stringify([bean.care?.flaws, bean.care?.causes]) !== JSON.stringify([flaws, causes])) setCare(bean, b.tune, x.id);
+      } else if (bean && careFrom(bean, x)) delete bean.care;
       if (x.plan || !sameRecipe(b.actual, b.plan)) { x.plan = b.plan; x.recipe = b.actual; }
       mirrorNote(x, n);
     }
@@ -3049,7 +3083,7 @@ document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]');
   if (!el) return;
   const a = el.dataset.act, d = el.dataset;
-  if (el.tagName === 'SELECT' || (el.tagName === 'INPUT' && el.type === 'checkbox' && !['sug', 'keep-snap', 'save-as-bean', 'form-recalc', 'roast-on', 'tune-sug', 'cause', 'tune-both', 'bean-share', 'note-share', 'nf-shared', 'form-useai'].includes(a))) return;
+  if (el.tagName === 'SELECT' || (el.tagName === 'INPUT' && el.type === 'checkbox' && !['sug', 'keep-snap', 'save-as-bean', 'form-recalc', 'roast-on', 'tune-sug', 'cause', 'tune-both', 'bn-care', 'bean-share', 'note-share', 'nf-shared', 'form-useai'].includes(a))) return;
 
   switch (a) {
     case 'open-bean': go('/bean/' + d.id); break;
@@ -3095,6 +3129,8 @@ document.addEventListener('click', e => {
     }
     case 'grind-reset': delete state.settings.grindPerG; save(); toast('기본값(1g당 2.5초)으로 돌렸어요'); rerender(); break;
 
+    case 'bn-fb': view.bn[d.k] = d.k === 'bloom' && view.bn.bloom === +d.v ? null : +d.v; rerender(); break;
+    case 'bn-care': view.bn.care = el.checked; rerender(); break;
     case 'bn-rate': view.bn.rating = view.bn.rating === +d.v ? 0 : +d.v; rerender(); break;
     case 'note-direct': startNoteSession(d.id, null, d.serve); break;
     case 'brew-go': startBeanBrew(d.id, d.serve); break;
@@ -3132,8 +3168,8 @@ document.addEventListener('click', e => {
       rerender(); break;
     }
 
-    case 'tune-open': session.tune = newTune(); rerender(); break;
-    case 'tune-close': session.tune = null; rerender(); break;
+    case 'tune-open': (location.hash.startsWith('#/note') ? view.bn : session).tune = newTune(); rerender(); break;
+    case 'tune-close': (location.hash.startsWith('#/note') ? view.bn : session).tune = null; rerender(); break;
     case 'flaw': {
       const t = activeTune(); if (!t) return;
       if (!t.flaws.includes(d.k)) { t.flaws = [...t.flaws, d.k]; t.manual = {}; }   // 고른 맛이 바뀌면 추천안부터 다시
@@ -3314,7 +3350,7 @@ document.addEventListener('click', e => {
       const n = state.notes.find(x => x.id === d.id), x = brewOf(n);
       if (!confirm(x ? '이 노트를 삭제할까요? 추출 설정값과 맛 기록이 함께 지워져요.' : '이 컵노트를 삭제할까요?')) return;
       state.notes = state.notes.filter(y => y.id !== d.id);
-      if (x) state.brews = state.brews.filter(y => y.id !== x.id);
+      if (x) { const b = beanById(x.beanId); if (careFrom(b, x)) delete b.care; state.brews = state.brews.filter(y => y.id !== x.id); }
       save(); sharedCache = null; go(x && beanById(x.beanId) ? '/bean/' + x.beanId : '/notes', true); break;
     }
     case 'backup-copy': {

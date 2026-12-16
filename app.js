@@ -2,7 +2,7 @@
 // 내 커피 레시피 — 코만단테 기준 핸드드립 레시피 관리
 // 표준 레시피(로스팅별) → 원두별 맞춤 레시피 → 추출 타이머 → 맛 평가 → 자동 보정 제안
 
-const APP_VERSION = '2.12.0';
+const APP_VERSION = '2.12.1';
 const STORE_KEY = 'coffee-recipe-v1';
 const SYNC_KEY = 'coffee-recipe-sync2';  // 동기화 상태 (서버로 보내지 않음)
 const AUTH_KEY = 'coffee-recipe-auth';   // 로그인 정보 { token, loginId, nickname }
@@ -2409,11 +2409,95 @@ async function logout() {
 // ───────── 화면: 공유 ─────────
 // 다른 사용자가 공유를 켠 원두(레시피·이력·추출 기록)와 컵노트. 들어올 때 한 번 받아 두고 '새로고침'으로 다시 받는다.
 
+// ── 받은 공유 자료 검사 ──
+// 공유 자료는 남이 올린 값이라 그대로 믿지 않는다. 화면에 쓰는 칸만 골라 숫자는 숫자로, 글은 글로, 고르는 값은 정해진 것만 남겨 새로 만든다.
+// 공유 화면에 새 칸을 보여 주려면 여기에도 넣어야 한다.
+const cutText = (v, n) => (typeof v === 'string' || typeof v === 'number' ? String(v) : '').trim().slice(0, n);
+const numIn = (v, lo, hi, def = 0) => typeof v === 'number' && isFinite(v) ? clamp(v, lo, hi) : def;
+const intIn = (v, lo, hi, def = 0) => Math.round(numIn(v, lo, hi, def));
+const cutList = (a, n, len) => (Array.isArray(a) ? a : []).slice(0, n).map(x => cutText(x, len)).filter(Boolean);
+const timeAt = v => numIn(v, 0, 4e12);
+// seen = 보기용: 실제로 내린 값은 편집기 범위를 벗어날 수 있어 숫자인지만 본다. 아니면 편집기 범위 안으로 맞춘다.
+function safeRecipe(r, seen) {
+  if (!r || typeof r !== 'object') return null;
+  const o = {};
+  for (const f of FIELDS) {
+    if (f.virtual) continue;
+    const v = typeof r[f.k] === 'number' ? r[f.k] : NaN; if (!isFinite(v)) return null;
+    o[f.k] = f.k === 'pours' ? clamp(Math.round(v), 1, seen ? 12 : f.max) : seen ? clamp(v, f.k === 'dose' ? 0.1 : 0, 9999) : clamp(r2(v), f.min, f.max);
+  }
+  const nums = (a, lo, hi) => Array.isArray(a) && a.length === o.pours && a.every(v => typeof v === 'number' && v >= lo) ? a.map(v => Math.min(hi, seen ? v : Math.round(v))) : null;
+  const amts = nums(r.pourAmts, seen ? 0 : 1, seen ? 9999 : 400), at = nums(r.pourAt, 0, seen ? 9999 : 600);
+  if (amts) o.pourAmts = amts;
+  if (at) o.pourAt = at;
+  if (numIn(r.ice, 0, 500) > 0) setIce(o, r.ice);
+  if (seen && numIn(r.grindPerG, 0, 60) > 0) o.grindPerG = numIn(r.grindPerG, 0, 60);
+  if (Array.isArray(r.pourNotes)) o.pourNotes = r.pourNotes.slice(0, 13).map(x => cutText(x, 300));
+  for (const [k, n] of [['dripper', 80], ['grindNote', 120], ['method', 3000]]) o[k] = cutText(r[k], n);
+  return cleanRec(o);
+}
+const safeServe = v => v === 'ice' ? 'ice' : 'hot';
+function cleanSharedBrew(x, beanId) {
+  const recipe = safeRecipe(x?.recipe, true);
+  if (!recipe) return null;
+  const o = {
+    id: cutText(x.id, 60), at: timeAt(x.at), beanId: beanId || cutText(x.beanId, 60), beanName: cutText(x.beanName, 100), serve: safeServe(x.serve), recipe,
+    balance: intIn(x.balance, -2, 2), strength: intIn(x.strength, -2, 2), bloom: x.bloom == null ? null : intIn(x.bloom, -1, 1), rating: intIn(x.rating, 0, 5),
+    time: numIn(x.time, 0, 7200), grindDone: numIn(x.grindDone, 0, 7200), flaws: cutList(x.flaws, 20, 30).filter(k => Object.hasOwn(FLAW, k)),
+    causes: cutList(x.causes, 40, 30), mistakes: cutList(x.mistakes, 20, 60), mistakeText: cutText(x.mistakeText, 500),
+    effect: cutText(x.effect, 1000), memo: cutText(x.memo, 3000), applied: cutText(x.applied, 2000), words: cutList(x.words, 80, 40),
+  };
+  const plan = safeRecipe(x.plan, true);
+  if (plan) o.plan = plan;
+  if (x.no != null) o.no = intIn(x.no, 0, 9999);
+  return o;
+}
+function cleanSharedBean(b, id) {
+  const recipe = safeRecipe(b.recipe, true), ice = safeRecipe(b.iceRecipe, true), first = safeRecipe(b.start?.recipe, true);
+  if (!recipe) return null;
+  const o = {
+    id, name: cutText(b.name, 100), roaster: cutText(b.roaster, 100), origin: cutText(b.origin, 200), notes: cutText(b.notes, 500), recipeUrl: safeUrl(cutText(b.recipeUrl, 1000)),
+    roast: ROASTS.includes(b.roast) ? b.roast : 'medium', roastKnown: b.roastKnown !== false, roastDate: cutText(b.roastDate, 10),
+    process: typeof b.process === 'string' && Object.hasOwn(PROCESS, b.process) ? b.process : 'etc', recipe,
+    history: (Array.isArray(b.history) ? b.history : []).slice(0, 300).filter(h => h && typeof h === 'object').map(h => {
+      const rec = safeRecipe(h.recipe, true);
+      return { at: timeAt(h.at), text: cutText(h.text, 2000), brewId: cutText(h.brewId, 60), ...(h.serve ? { serve: safeServe(h.serve) } : {}), ...(h.base ? { base: 1 } : {}), ...(h.restart ? { restart: 1 } : {}), ...(rec ? { recipe: rec } : {}) };
+    }),
+  };
+  if (ice) o.iceRecipe = ice;
+  if (first) o.start = { at: timeAt(b.start.at), recipe: first, label: cutText(b.start.label, 200) };
+  return o;
+}
+function cleanSharedNote(n, id) {
+  const providedText = cutText(n.providedText, 1000), hit = n.providedHit || {};
+  const o = {
+    id, at: timeAt(n.at), beanName: cutText(n.beanName, 100), region: cutText(n.region, 200), altitude: cutText(n.altitude, 60), cafe: cutText(n.cafe, 100), price: cutText(n.price, 60),
+    roast: ROASTS.includes(n.roast) ? n.roast : '', process: typeof n.process === 'string' && Object.hasOwn(PROCESS, n.process) ? n.process : '', serve: safeServe(n.serve),
+    providedText, providedHit: Object.fromEntries(splitWords(providedText).filter(w => hit[w] === 0 || hit[w] === 1).map(w => [w, hit[w]])),
+    cup: Object.fromEntries(['material', 'color', 'weight', 'rim'].map(k => [k, cutText(n.cup?.[k], 40)])),
+    temps: Object.fromEntries(NOTE_TEMPS.map(t => [t.k, cutText(n.temps?.[t.k], 2000)])),
+    scores: Object.fromEntries(NOTE_SCORES.map(t => [t.k, intIn(n.scores?.[t.k], 0, 5)])),
+    fit: FIT.some(([k]) => k === n.fit) ? n.fit : '', rating: intIn(n.rating, 0, 5), memo: cutText(n.memo, 5000),
+  };
+  for (const f of NOTE_FIELDS) o[f.k] = cutList(n[f.k], 80, 40);
+  const brew = n.brew ? cleanSharedBrew(n.brew) : null;
+  if (brew) o.brew = brew;
+  return o;
+}
+function cleanShared(x) {
+  try {
+    const o = { kind: x.kind, id: cutText(x.id, 60), owner: cutText(x.owner, 60), mine: x.mine === true, nickname: cutText(x.nickname, 30) || '이름 없음' };
+    if (x.kind === 'note') return { ...o, data: { note: cleanSharedNote(x.data.note, o.id) } };
+    const bean = x.kind === 'bean' ? cleanSharedBean(x.data.bean, o.id) : null;
+    return bean && { ...o, data: { bean, brews: (Array.isArray(x.data.brews) ? x.data.brews : []).slice(0, 50).map(y => cleanSharedBrew(y, o.id)).filter(Boolean) } };
+  } catch (e) { return null; }   // 모양이 틀린 자료는 보여 주지 않음
+}
+
 let sharedCache = null, sharedBusy = false;
 async function loadShared(force) {
   if (sharedBusy || (sharedCache && !force)) return;
   sharedBusy = true;
-  try { const r = await Api.call('shared', { token: auth.token }); sharedCache = { at: Date.now(), items: r.items }; }
+  try { const r = await Api.call('shared', { token: auth.token }); sharedCache = { at: Date.now(), items: (Array.isArray(r.items) ? r.items : []).map(cleanShared).filter(Boolean) }; }
   catch (e) { toast(String(e.message || e).slice(0, 90)); if (!sharedCache) sharedCache = { at: 0, items: [], error: true }; }
   finally { sharedBusy = false; if (location.hash.startsWith('#/share')) rerender(); }
 }
@@ -2525,25 +2609,7 @@ function viewShared(kind, owner, id) {
 }
 // ── 공유 가져오기 (#/share/<bean|note>/<주인>/<id>/get) ──
 // 원두 정보·핫·아이스 레시피 중 고른 것만, 새 원두로 등록하거나 이미 있는 내 원두에 넣는다.
-// 남이 올린 값이라 숫자는 범위 안으로, 글은 길이를 잘라 받는다. 갈기 시간(grindPerG)은 사람마다 달라 가져오지 않는다.
-const cutText = (v, n) => (typeof v === 'string' || typeof v === 'number' ? String(v) : '').trim().slice(0, n);
-function safeRecipe(r) {
-  if (!r || typeof r !== 'object') return null;
-  const o = {};
-  for (const f of FIELDS) {
-    if (f.virtual) continue;
-    const v = parseFloat(r[f.k]); if (!isFinite(v)) return null;
-    o[f.k] = clamp(f.k === 'pours' ? Math.round(v) : r2(v), f.min, f.max);
-  }
-  const nums = (a, lo, hi) => Array.isArray(a) && a.length === o.pours && a.every(v => isFinite(v) && +v >= lo) ? a.map(v => Math.min(hi, Math.round(+v))) : null;
-  const amts = nums(r.pourAmts, 1, 400), at = nums(r.pourAt, 0, 600);
-  if (amts) o.pourAmts = amts;
-  if (at) o.pourAt = at;
-  if (r.ice > 0) setIce(o, +r.ice);
-  if (Array.isArray(r.pourNotes)) o.pourNotes = r.pourNotes.map(x => cutText(x, 300));
-  for (const [k, n] of [['dripper', 80], ['grindNote', 120], ['method', 3000]]) o[k] = cutText(r[k], n);
-  return cleanRec(o);
-}
+// 레시피 숫자는 편집기 범위 안으로 맞춘다. 갈기 시간(grindPerG)은 사람마다 달라 가져오지 않는다.
 // 공유 항목 → 가져올 수 있는 것. 컵노트는 커피 정보 + 그때 내린 레시피(핫/아이스 중 하나, 카페 커피면 없음)
 function sharedSource(x) {
   const s = x.kind === 'note' ? x.data.note : x.data.bean, note = x.kind === 'note';

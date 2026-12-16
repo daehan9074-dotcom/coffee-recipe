@@ -353,3 +353,16 @@ table.pours td { padding: 9px 4px; border-top: 1px dashed var(--line); vertical-
 table.pours th:nth-child(-n+2), table.pours td:nth-child(-n+2) { text-align: left; }
 table.pours td:nth-child(2) { width: 100%; white-space: normal; }
 table.pours td.at { font-variant-numeric: tabular-nums; color: var(--muted); padding-right: 10px; }
+/* v2.10 맛별 설명·원인 체크리스트, 다음 추출 주의 문구 */
+.flaws { grid-auto-flow: dense; }
+.flaw-n { color: var(--brand); font-weight: 700; }
+.flaw-why { grid-column: 1 / -1; border: 2px solid var(--accent); border-radius: var(--radius); background: var(--surface); padding: 12px 14px; }
+.flaw-why p { margin: 2px 0 12px; font-size: 14px; }
+.cause-row { display: flex; gap: 10px; align-items: center; min-height: 44px; padding: 8px 0; border-bottom: 1px dashed var(--line); cursor: pointer; }
+.cause-row input { width: 22px; height: 22px; flex: none; margin: 0; accent-color: var(--brand); }
+.plan-fix { padding: 9px 0; border-bottom: 1px dashed var(--line); }
+#tune-plan { scroll-margin-top: 12px; }
+.carebox { border: 1px solid var(--warn); border-radius: var(--radius); padding: 12px 14px; margin-bottom: 10px; background: color-mix(in srgb, var(--warn) 7%, var(--surface)); }
+.carebox ul { margin: 4px 0 0; padding-left: 18px; }
+.carebox li { padding: 3px 0; }
+.care-line { display: block; color: var(--warn); font-weight: 700; font-size: 14px; white-space: pre-wrap; margin-top: 3px; }

@@ -2,7 +2,7 @@
 // 내 커피 레시피 — 코만단테 기준 핸드드립 레시피 관리
 // 표준 레시피(로스팅별) → 원두별 맞춤 레시피 → 추출 타이머 → 맛 평가 → 자동 보정 제안
 
-const APP_VERSION = '2.9.2';
+const APP_VERSION = '2.10.0';
 const STORE_KEY = 'coffee-recipe-v1';
 const SYNC_KEY = 'coffee-recipe-sync2';  // 동기화 상태 (서버로 보내지 않음)
 const AUTH_KEY = 'coffee-recipe-auth';   // 로그인 정보 { token, loginId, nickname }
@@ -438,6 +438,12 @@ function statusSub(b) {
 }
 const statusChip = b => { const st = beanStatus(b), s = STATUS[st], sub = statusSub(b); return `<span class="chip st-${st}">${s.ico} ${s.label}${sub ? ` · ${sub}` : ''}</span>`; };
 
+// 추출 화면의 붓기 단계: 지난번에 체크한 원인의 주의 문구를 해당 단계에 붙인다
+function brewSteps(s) {
+  const b = s.src.type === 'bean' ? beanById(s.src.id) : null;
+  return buildSteps(s.recipe).map((x, i) => ({ ...x, care: careText(b, x.final ? 'end' : i ? 'pour' : 'bloom'), first: i < 2 || x.final }));
+}
+
 // 로스팅 경과일 안내 (추출 화면)
 function ageHint(bean) {
   const d = daysSince(bean.roastDate), st = beanStatus(bean);
@@ -509,6 +515,63 @@ const FLAWS = [
 ];
 const FLAW = Object.fromEntries(FLAWS.map(f => [f.k, f]));
 const flawText = ks => ks.map(k => FLAW[k]?.label).filter(Boolean).join(', ');
+// 맛별 설명 (맛을 누르면 체크리스트 위에 나옴)
+const FLAW_ABOUT = {
+  sour: '커피 성분이 덜 우러났을 때 나는 맛이에요. 신맛은 먼저 나오고 단맛은 나중에 나오는데, 단맛이 나오기 전에 추출이 끝난 거예요. 과일처럼 달콤한 산미라면 원두의 특징이라 고치지 않아도 돼요.',
+  salty: '신맛보다 더 많이 덜 우러났을 때 나기 쉬운 맛이에요. 물이 가루와 충분히 만나지 못했는지 살펴보세요.',
+  nosweet: '추출이 조금 일찍 끝나 단맛이 다 나오지 못한 상태예요. 신맛이 함께 나면 덜 우러난 것이 거의 맞아요.',
+  flat: '원두에 비해 물이 많거나, 물이 가루를 거치지 않고 빠져나간 상태예요.',
+  noaroma: '향이 이미 날아갔거나, 물이 향을 충분히 녹이지 못한 상태예요.',
+  bitter: '커피 성분이 너무 많이 우러났을 때 나는 맛이에요. 쓴맛은 추출 뒤쪽에 많이 나와요. 진하게 볶은 원두라면 어느 정도의 쓴맛은 원래 있어요.',
+  astringent: '지나치게 우러났거나, 물이 한쪽으로만 몰려 그 부분만 많이 우러났을 때 나는 느낌이에요. 가루가 심하게 뒤섞여도 생겨요.',
+  muddy: '고운 가루가 커피에 섞이거나 필터를 막았을 때 생기는 느낌이에요.',
+  strong: '물에 비해 원두가 많거나, 커피가 다 내려오기 전에 멈춘 상태예요. 쓴맛과는 달라서 물을 조금 타면 괜찮아져요.',
+};
+// 맛별 원인 체크리스트: t 이번에 이렇게 내렸다 → next 다음 추출 주의 문구, at 주의 문구가 나올 단계, f 이 원인이 나오는 맛
+const CAUSES = [
+  // 물
+  { k: 'tempLow',   t: '물 온도가 낮았다', next: '붓기 직전에 물 온도를 확인하세요', at: 'prep', f: ['sour', 'salty', 'nosweet', 'flat', 'noaroma'] },
+  { k: 'tempHigh',  t: '물 온도가 높았다', next: '끓은 물을 목표 온도까지 식힌 뒤 부으세요', at: 'prep', f: ['bitter', 'astringent', 'muddy'] },
+  { k: 'cooled',    t: '내리는 동안 주전자 물이 식었다', next: '물을 넉넉히 끓이고, 붓는 사이에는 주전자를 보온해 두세요', at: 'prep', f: ['sour', 'salty', 'nosweet'] },
+  { k: 'noHeat',    t: '드리퍼·서버를 예열하지 않았다', next: '드리퍼와 서버를 뜨거운 물로 먼저 데우세요', at: 'prep', f: ['sour', 'nosweet', 'noaroma'] },
+  // 원두·갈기
+  { k: 'coarse',    t: '레시피보다 굵게 갈았다', next: '갈기 전에 클릭 수를 0점부터 다시 세세요', at: 'grind', f: ['sour', 'salty', 'nosweet', 'flat'] },
+  { k: 'fine',      t: '레시피보다 곱게 갈았다', next: '갈기 전에 클릭 수를 0점부터 다시 세세요', at: 'grind', f: ['bitter', 'astringent', 'muddy', 'strong'] },
+  { k: 'grindFast', t: '원두를 빠르게 갈았다', next: '힘을 빼고 일정한 속도로 천천히 가세요', at: 'grind', f: ['sour', 'bitter', 'astringent', 'muddy'] },
+  { k: 'fines',     t: '고운 가루(미분)가 많았다', next: '갈고 나서 체로 미분을 가볍게 털어 내세요', at: 'grind', f: ['bitter', 'astringent', 'muddy'] },
+  { k: 'doseLess',  t: '원두가 적었다', next: '갈고 난 뒤 원두 무게를 한 번 더 재세요', at: 'grind', f: ['flat'] },
+  { k: 'doseMore',  t: '원두가 많았다', next: '갈기 전에 원두 무게를 다시 재세요', at: 'grind', f: ['strong'] },
+  { k: 'waited',    t: '갈아 놓고 10분 넘게 두었다', next: '물을 먼저 준비하고, 갈자마자 내리세요', at: 'grind', f: ['noaroma', 'flat'] },
+  { k: 'beanNew',   t: '볶은 지 며칠 안 된 원두다', next: '뜸을 10초 더 들이거나 며칠 더 두었다가 내리세요', at: 'bloom', f: ['sour', 'salty', 'nosweet'] },
+  { k: 'beanOld',   t: '오래된 원두다', next: '향이 많이 빠진 원두예요. 새 원두와 비교해 보세요', at: 'grind', f: ['noaroma', 'flat', 'nosweet'] },
+  // 준비
+  { k: 'noRinse',   t: '필터를 헹구지 않았다', next: '필터를 뜨거운 물로 충분히 헹구세요', at: 'prep', f: ['muddy', 'noaroma'] },
+  // 뜸
+  { k: 'bloomShort', t: '뜸 시간이 짧았다', next: '타이머가 울릴 때까지 다음 물을 기다리세요', at: 'bloom', f: ['sour', 'salty', 'nosweet'] },
+  { k: 'bloomDry',  t: '뜸 들일 때 마른 가루가 남았다', next: '뜸 물을 부은 뒤 드리퍼를 살짝 돌려 가루를 모두 적시세요', at: 'bloom', f: ['sour', 'salty', 'nosweet', 'flat', 'bitter'] },
+  // 붓기
+  { k: 'high',      t: '높은 곳에서 부었다', next: '주전자 입구를 수면에서 5cm 정도로 낮춰 부으세요', at: 'pour', f: ['bitter', 'astringent', 'muddy'] },
+  { k: 'low',       t: '너무 낮은 곳에서 부었다', next: '물줄기가 끊기지 않을 만큼만 조금 높여 부으세요', at: 'pour', f: ['sour', 'flat'] },
+  { k: 'center',    t: '센터푸어로만 내렸다', next: '가운데에서 작은 원으로 넓혔다가 다시 가운데로 돌아오세요', at: 'pour', f: ['sour', 'salty', 'nosweet', 'flat'] },
+  { k: 'circle',    t: '서클푸어로만 내렸다', next: '마지막 붓기는 가운데로만 조용히 부으세요', at: 'pour', f: ['bitter', 'astringent', 'strong'] },
+  { k: 'wall',      t: '드리퍼 벽(필터)에 물을 부었다', next: '벽에서 1cm 안쪽까지만 원을 그리세요', at: 'pour', f: ['sour', 'flat', 'nosweet', 'astringent'] },
+  { k: 'side',      t: '물이 한쪽으로 몰렸다', next: '드리퍼를 위에서 내려다보며 한가운데를 기준으로 부으세요', at: 'pour', f: ['sour', 'salty', 'bitter', 'astringent'] },
+  { k: 'thick',     t: '물줄기가 굵고 빨랐다', next: '물줄기를 가늘게 유지하세요 (1초에 4~5g)', at: 'pour', f: ['sour', 'salty', 'nosweet', 'flat', 'astringent'] },
+  { k: 'thin',      t: '물줄기가 가늘고 느렸다', next: '물줄기를 조금 굵게 해서 정해진 시간 안에 부으세요', at: 'pour', f: ['bitter', 'strong'] },
+  { k: 'few',       t: '레시피보다 적게 나눠 부었다', next: '붓기 일정의 횟수대로 나눠 부으세요', at: 'pour', f: ['sour', 'nosweet'] },
+  { k: 'many',      t: '레시피보다 많이 나눠 부었다', next: '붓기 일정의 횟수를 넘기지 마세요', at: 'pour', f: ['bitter', 'astringent', 'muddy'] },
+  { k: 'waterMore', t: '물을 많이 부었다', next: '목표보다 5g 앞에서 물줄기를 멈추세요', at: 'pour', f: ['flat'] },
+  { k: 'waterLess', t: '물을 적게 부었다', next: '마지막 붓기에서 저울의 목표 숫자까지 채우세요', at: 'pour', f: ['strong'] },
+  // 마무리
+  { k: 'swirl',     t: '드리퍼를 세게 돌리거나 저었다', next: '젓지 말고 한 번만 부드럽게 돌리세요', at: 'end', f: ['bitter', 'astringent', 'muddy'] },
+  { k: 'drainFast', t: '물이 빨리 빠졌다', next: '물줄기를 가늘게 하고, 또 빠르면 1클릭 곱게 가세요', at: 'pour', f: ['sour', 'salty', 'nosweet', 'flat'] },
+  { k: 'drainSlow', t: '물이 느리게 빠지거나 막혔다', next: '미분을 털고, 또 느리면 1클릭 굵게 가세요', at: 'grind', f: ['bitter', 'astringent', 'muddy', 'strong'] },
+  { k: 'lastDrop',  t: '마지막 방울까지 다 받았다', next: '목표 시간이 되면 물이 조금 남아도 드리퍼를 빼세요', at: 'end', f: ['bitter', 'astringent'] },
+  { k: 'early',     t: '드리퍼를 일찍 뺐다', next: '물이 거의 다 빠질 때까지 기다리세요', at: 'end', f: ['sour', 'salty', 'strong'] },
+  { k: 'noMix',     t: '서버를 섞지 않고 따랐다', next: '따르기 전에 서버를 두세 번 돌려 섞으세요', at: 'end', f: ['strong', 'flat'] },
+];
+const CAUSE = Object.fromEntries(CAUSES.map(c => [c.k, c]));
+const causesOf = (ks, flaws) => CAUSES.filter(c => (ks || []).includes(c.k) && (!flaws || c.f.some(k => flaws.includes(k))));
 const TUNE_CAP = { clicks: 2, temp: 2, ratio: 1, bloomWater: 10, bloomTime: 10, pours: 1 };
 
 // flaws: 고른 항목 키 배열, time: 실제 추출 시간(초, 없으면 0)
@@ -574,12 +637,14 @@ function tuneSuggest(r, flaws, time) {
 
 // 체크리스트 상태 t = { flaws, sugOn, sugKey, manual, computed, edit }
 // from: 조정 전 레시피, time: 실제 추출 시간 → 추천안(computed)에 직접 고친 값(manual)을 덮어 edit 를 만든다
-function newTune() { return { flaws: [], sugOn: [], sugKey: '', manual: {}, computed: null, edit: null }; }
+function newTune() { return { flaws: [], causes: [], open: '', both: false, sugOn: [], sugKey: '', manual: {}, computed: null, edit: null }; }
 // mistake: 이번 추출을 레시피와 다르게 내렸으면 추천 조정을 기본으로 꺼 둔다 (맛이 아쉬운 게 레시피 탓이 아닐 수 있음)
+// 원인을 체크했으면 내리는 방법부터 고치도록 레시피 추천은 내지 않는다 ('레시피도 함께 고치기'를 켜면 추천)
 function tuneRefresh(t, from, time, mistake = false) {
-  const res = tuneSuggest(from, t.flaws, time);
-  const key = JSON.stringify([t.flaws, time, from, mistake]);
-  if (t.sugKey !== key) { t.sugKey = key; t.sugOn = res.sugs.map(x => x.on && !mistake); }
+  const picked = causesOf(t.causes, t.flaws).length > 0, both = picked && t.both;
+  const res = picked && !both ? { sugs: [], tips: [] } : tuneSuggest(from, t.flaws, time);
+  const key = JSON.stringify([t.flaws, time, from, mistake, picked, both]);
+  if (t.sugKey !== key) { t.sugKey = key; t.sugOn = res.sugs.map(x => x.on && (both || !mistake)); }
   const out = { ...from };
   res.sugs.forEach((x, i) => { if (t.sugOn[i]) applyDelta(out, x.k, x.d); });
   if (out.timeMin > out.timeMax) out.timeMax = out.timeMin;
@@ -598,12 +663,46 @@ function tuneKeepManual(t) {
   }
 }
 function tuneChecklistHtml(t) {
-  return `<div class="flaws">${FLAWS.map(f => `<button data-act="flaw" data-k="${f.k}" class="flaw f-${f.ex}${t.flaws.includes(f.k) ? ' on' : ''}"><b>${t.flaws.includes(f.k) ? '☑' : '☐'} ${f.label}</b><small>${f.sub}</small></button>`).join('')}</div>`;
+  return `<div class="flaws">${FLAWS.map(f => {
+    const on = t.flaws.includes(f.k), open = on && t.open === f.k, n = causesOf(t.causes, [f.k]).length;
+    return `<button data-act="flaw" data-k="${f.k}" aria-pressed="${on}" aria-expanded="${open}" class="flaw f-${f.ex}${on ? ' on' : ''}"><b>${on ? '☑' : '☐'} ${f.label}</b><small>${on && !open ? `<span class="flaw-n">원인 ${n}개 체크 · 다시 보기</span>` : f.sub}</small></button>${open ? flawWhyHtml(t, f) : ''}`;
+  }).join('')}</div>`;
+}
+// 고른 맛의 설명 + 원인 체크리스트 (누른 자리에서 열림)
+function flawWhyHtml(t, f) {
+  return `<div class="flaw-why"><b>${f.label}: 왜 그럴까요?</b><p>${FLAW_ABOUT[f.k]}</p>
+    <b>이번에 이렇게 내리지 않았나요?</b><div class="muted small">이런 때 나타나기 쉬워요. 해당하는 것을 모두 체크하세요.</div>
+    ${CAUSES.filter(c => c.f.includes(f.k)).map(c => `<label class="cause-row"><input type="checkbox" data-act="cause" data-k="${c.k}" ${t.causes.includes(c.k) ? 'checked' : ''}><span>${c.t}</span></label>`).join('')}
+    <div class="btns"><button data-act="flaw-off" data-k="${f.k}">선택 취소</button><button class="btn-primary" data-act="flaw-done">다 골랐어요</button></div></div>`;
+}
+// 수정안 위쪽: 이번에 이렇게 내렸다 → 다음에는 이렇게
+function tuneFixHtml(t) {
+  const list = causesOf(t.causes, t.flaws);
+  if (!t.flaws.length) return '';
+  if (!list.length) return '<div class="muted small">체크한 원인이 없어서 레시피 값을 고쳐요.</div>';
+  return `${list.map(c => `<div class="plan-fix"><div class="muted small">이번: ${c.t}</div><b>다음: ${c.next}</b></div>`).join('')}
+    <label class="sug"><input type="checkbox" data-act="tune-both" ${t.both ? 'checked' : ''}><span><b>레시피도 함께 고치기</b><small>${t.both ? '위 내용과 함께 아래 값도 바꿔요' : '지금은 내리는 방법만 고치고 레시피 값은 그대로 둬요'}</small></span></label>`;
+}
+// 다음 추출 화면의 주의 문구 (bean.care = { at, flaws, causes }, 다음 노트를 저장하면 새로 바뀜)
+function makeCare(t) {
+  const list = t ? causesOf(t.causes, t.flaws) : [];
+  return list.length ? { at: Date.now(), flaws: [...t.flaws], causes: list.map(c => c.k) } : null;
+}
+function setCare(b, t) { const c = makeCare(t); if (c) b.care = c; else delete b.care; }
+const careOf = b => b?.care ? causesOf(b.care.causes) : [];
+const careText = (b, at) => careOf(b).filter(c => c.at === at).map(c => `⚠️ ${c.next}`).join('\n');
+const careLine = text => text ? `<span class="care-line">${esc(text)}</span>` : '';
+function careBoxHtml(b) {
+  const list = careOf(b);
+  return !list.length ? '' : `<div class="carebox"><div class="row"><b class="grow">⚠️ 지난번 ${esc(flawText(b.care.flaws || []))} · 이번엔 이렇게</b><button class="btn-ghost small" data-act="care-off" data-id="${b.id}">지우기</button></div>
+    <ul>${list.map(c => `<li>${c.next}</li>`).join('')}</ul></div>`;
 }
 function tunePanelHtml(t, res, cur) {
   const manualKeys = Object.keys(t.manual);
+  const picked = causesOf(t.causes, t.flaws).length > 0;
   return `
-    ${!t.flaws.length ? '<div class="muted small">위에서 아쉬운 맛을 고르면 추천 조정이 나타나요. 바꿀 값을 정해 두었다면 아래에서 바로 고쳐도 돼요.</div>' : res.sugs.length ? res.sugs.map((x, i) => {
+    ${tuneFixHtml(t)}
+    ${picked && !t.both ? '' : !t.flaws.length ? '<div class="muted small">위에서 아쉬운 맛을 고르면 원인 체크리스트와 수정안이 나타나요. 바꿀 값을 정해 두었다면 아래에서 바로 고쳐도 돼요.</div>' : res.sugs.length ? res.sugs.map((x, i) => {
       const after = { ...cur }; applyDelta(after, x.k, x.d);
       return `<label class="sug"><input type="checkbox" data-act="tune-sug" data-i="${i}" ${t.sugOn[i] ? 'checked' : ''}><span><b>${FIELD[x.k].label} ${fmtVal(x.k, cur[x.k], cur)} → ${fmtVal(x.k, after[x.k], after)}${x.k === 'ratio' ? ` (물 ${water(cur)}→${water(after)}g)` : x.k === 'clicks' ? ` (≈${clicksToUm(cur.clicks)}→${clicksToUm(after.clicks)}µm)` : ''}</b><small>${esc(x.why)}</small></span></label>`;
     }).join('') : '<div class="muted small">레시피 숫자보다 붓는 방법을 먼저 바꿔 보세요.</div>'}
@@ -614,7 +713,7 @@ function tunePanelHtml(t, res, cur) {
       ${editorHtml('tune', t.edit, cur)}
       ${manualKeys.length ? `<div class="btns"><button data-act="tune-unmanual">${t.flaws.length ? '추천안대로' : '처음대로'} 되돌리기</button></div>` : ''}
     </details>
-    <div id="tune-next" class="hint${sameRecipe(t.edit, cur) ? '' : ' good'}">${sameRecipe(t.edit, cur) ? '바뀌는 값이 없어요.' : `다음 레시피: ${esc(diffText(cur, t.edit))}`}</div>`;
+    <div id="tune-next" class="hint${sameRecipe(t.edit, cur) ? '' : ' good'}">${sameRecipe(t.edit, cur) ? '레시피 값은 그대로예요.' : `다음 레시피: ${esc(diffText(cur, t.edit))}`}</div>`;
 }
 
 // ───────── 로딩: 돌아가는 커피 원두 ─────────
@@ -1200,7 +1299,7 @@ function viewBrew(type, id) {
   } else if (bean && !brewBegun(session) && !sameRecipe(session.base, beanRecipe(bean, session.serve))) {
     session = newSession(type, id, session.serve);   // 열어 둔 사이 저장한 레시피가 바뀌었으면(편집·되돌리기·동기화) 새 레시피로
   }
-  const r = session.recipe, steps = buildSteps(r);
+  const r = session.recipe, steps = brewSteps(session);
   const changed = !sameRecipe(r, session.base);
   const hint = bean ? ageHint(bean) : '';
   const no = bean ? state.brews.filter(x => x.beanId === bean.id).length + 1 : 0;
@@ -1208,6 +1307,7 @@ function viewBrew(type, id) {
   const gElapsed = g.start ? (Date.now() - g.start) / 1000 : g.done || 0;
   return `
     <h1><a href="${bean ? '#/bean/' + bean.id : '#/std'}" class="btn-ghost">‹</a><span class="grow">${esc(title)}</span>${no ? `<span class="chip no-chip">${no}차</span>` : ''}</h1>
+    ${careBoxHtml(bean)}
     <div class="seg" style="margin-bottom:10px">
       <button data-act="serve-set" data-v="hot" class="${session.serve === 'hot' ? 'on' : ''}">☕ 핫</button>
       <button data-act="serve-set" data-v="ice" class="${session.serve === 'ice' ? 'on' : ''}">🧊 아이스</button>
@@ -1237,6 +1337,7 @@ function viewBrew(type, id) {
         ${g.start ? `<button class="btn-primary" data-act="g-stop">다 갈았어요</button>` : `<button data-act="g-start">${g.done ? '다시 갈기' : '갈기 타이머 시작'}</button>`}
         ${g.done && Math.abs(g.done - gs) >= 3 ? `<button data-act="g-learn">이 속도로 기억 (1g당 ${r1(g.done / r.dose)}초)</button>` : ''}
       </div>
+      ${careLine([careText(bean, 'grind'), careText(bean, 'prep')].filter(Boolean).join('\n'))}
     </div>
     <div class="muted small" style="margin:4px 2px 8px">② 물 붓기: ${pourTxt(r)} (뜸 ${r.bloomTime}초)</div>
     ${session.serve === 'ice' ? `<div class="hint">🧊 <b>${iceText(r)}</b><br>${r.ice > 0 ? `서버에 얼음 ${r.ice}g을 담고 저울을 0으로 맞춘 뒤, 그 위로 뜨거운 물 ${water(r)}g을 내려요.` : `잔에 얼음을 가득 채우고 저울을 0으로 맞춘 뒤, 그 위로 뜨거운 물 ${water(r)}g을 내려요. 얼음은 따로 재지 않아요.`}</div>` : ''}
@@ -1252,7 +1353,7 @@ function viewBrew(type, id) {
       <div class="clock" id="t-clock">0:00</div>
       <div class="now" id="t-title">준비</div>
       <div class="target" id="t-target">${r.bloomWater}g</div>
-      <div class="t-note" id="t-note">${esc(steps[0].note)}</div>
+      <div class="t-note" id="t-note">${esc([steps[0].note, steps[0].care].filter(Boolean).join('\n'))}</div>
       <div class="next" id="t-next">시작을 누르면 뜸 들이기부터 안내해요</div>
       <div class="bar"><i id="t-bar"></i></div>
       <div class="btns">
@@ -1264,7 +1365,7 @@ function viewBrew(type, id) {
 
     <h2>붓기 일정</h2>
     <div class="card"><ol class="steps" id="t-steps">${steps.map((s, i) => `
-      <li data-i="${i}"><span class="at">${fmtTime(s.at)}</span><span>${s.title}<br><span class="muted small">${esc(s.desc)}</span>${s.note ? `<span class="pn-note">${esc(s.note)}</span>` : ''}</span><span class="to">${s.to}g</span></li>`).join('')}
+      <li data-i="${i}"><span class="at">${fmtTime(s.at)}</span><span>${s.title}<br><span class="muted small">${esc(s.desc)}</span>${s.note ? `<span class="pn-note">${esc(s.note)}</span>` : ''}${s.first ? careLine(s.care) : ''}</span><span class="to">${s.to}g</span></li>`).join('')}
     </ol></div>
     <button class="btn-ghost" data-act="t-skip">타이머 없이 바로 맛 평가 ›</button>
   `;
@@ -1286,7 +1387,7 @@ function tick(initial) {
     $('#g-info').textContent = e < gs ? `목표 ${fmtTime(gs)}까지 ${Math.ceil(gs - e)}초` : `목표 ${fmtTime(gs)}이 지났어요`;
     if (e >= gs && !g.beeped) { g.beeped = true; buzz(300); beep(660); }
   }
-  const r = session.recipe, steps = buildSteps(r), t = elapsed();
+  const r = session.recipe, steps = brewSteps(session), t = elapsed();
   let idx = -1;
   if (session.running || t > 0) steps.forEach((s, i) => { if (t >= s.at) idx = i; });
   if (idx !== session.stepIdx) {
@@ -1300,7 +1401,7 @@ function tick(initial) {
   if (cur) {
     $('#t-title').textContent = cur.title;
     $('#t-target').textContent = cur.final ? `${fmtTime(r.timeMin)}~${fmtTime(r.timeMax)}` : `${cur.to}g`;
-    $('#t-note').textContent = cur.note || '';
+    $('#t-note').textContent = [cur.note, cur.care].filter(Boolean).join('\n');
     $('#t-next').textContent = nxt ? `다음: ${nxt.title} (${nxt.final ? '' : nxt.to + 'g, '}${Math.ceil(nxt.at - t)}초 후)` : cur.desc;
     const span = nxt ? nxt.at - cur.at : Math.max(1, r.timeMax - cur.at);
     $('#t-bar').style.width = `${clamp((t - cur.at) / span * 100, 0, 100)}%`;
@@ -1388,7 +1489,7 @@ function viewRate() {
     ${noteShareHtml(s.nf)}
 
     ${s.tune ? `
-    <h2>추천 레시피 조정</h2>
+    <h2 id="tune-plan">다음 수정안</h2>
     <div class="card">
       ${snapChanged ? `<label class="sug"><input type="checkbox" data-act="keep-snap" ${s.keepSnap ? 'checked' : ''}><span><b>실제로 내린 설정에서 시작</b><small>${esc(diffText(s.base, s.actual))}</small></span></label>` : ''}
       ${tunePanelHtml(s.tune, tuneRes, tuneFrom)}
@@ -1623,7 +1724,7 @@ const MISTAKES = [
   { k: 'filter',     label: '필터를 안 헹굼·잘못 접음' },
 ];
 const MISTAKE = Object.fromEntries(MISTAKES.map(m => [m.k, m]));
-const mistakeText = x => [...(x.mistakes || []).map(k => MISTAKE[k]?.label || k), (x.mistakeText || '').trim()].filter(Boolean).join(', ');
+const mistakeText = x => [...(x.mistakes || []).map(k => MISTAKE[k]?.label || k), (x.mistakeText || '').trim(), ...causesOf(x.causes).map(c => c.t)].filter(Boolean).join(', ');
 // 같은 원두의 몇 번째 추출인지 (오래된 것부터 1차)
 function brewNo(x, list = state.brews) {
   if (!x.beanId) return 0;
@@ -1708,6 +1809,8 @@ function saveRate() {
     // 체크리스트로 평가하면 밸런스·농도는 고른 맛에서 추려 기록 (기록 카드·시트용)
     const ex = e => flaws.some(k => FLAW[k].ex === e);
     brew.flaws = flaws;
+    const ck = causesOf(s.tune.causes, flaws).map(c => c.k);
+    if (ck.length) brew.causes = ck;
     brew.balance = ex('under') && !ex('over') ? -1 : ex('over') && !ex('under') ? 1 : 0;
     brew.strength = ex('weak') && !ex('strong') ? -1 : ex('strong') && !ex('weak') ? 1 : 0;
   }
@@ -1720,6 +1823,7 @@ function saveRate() {
     if (roastOn) bean.roast = rs.to;
     changeRecipe(bean, s.serve, next, (flaws.length ? `맛 체크(${flawText(flaws)}) → ` : '') + applied, { brewId: brew.id });
   }
+  if (target) setCare(target, s.tune);
   state.brews.unshift(brew);
   const note = { ...cleanNote(s.nf), id: 'n_' + brew.id, at: brew.at, brewId: brew.id, beanId: brew.beanId, beanName: brew.beanName, one: 1 };
   state.notes = [note, ...(state.notes || [])];
@@ -1727,7 +1831,7 @@ function saveRate() {
   save(); sharedCache = null;
   keepAwake(false); clearInterval(noteTimerInt);
   session = null; view.nf = null;
-  if (target) { toast(applied ? `다음 추출부터: ${applied}` : `${brewNo(brew) || ''}차 노트를 저장했어요`); go('/bean/' + target.id, true); }
+  if (target) { toast(applied ? `다음 추출부터: ${applied}` : careOf(target).length ? '노트를 저장했어요. 다음 추출 화면에서 주의할 점을 알려 드려요' : `${brewNo(brew) || ''}차 노트를 저장했어요`); go('/bean/' + target.id, true); }
   else { toast('노트를 저장했어요'); go('/notes', true); }
 }
 
@@ -1755,10 +1859,10 @@ function viewTune(id, sv) {
     <label class="f">맛이 아쉬운 부분 <span class="muted">(여러 개 선택)</span></label>
     ${tuneChecklistHtml(t)}
 
-    <h2>추천 레시피 조정</h2>
+    <h2 id="tune-plan">다음 수정안</h2>
     <div class="card">${tunePanelHtml(t, res, cur)}</div>
     ${tuneCompareHtml(baseRecipe(b, serve), cur, t.edit)}
-    <div class="btns"><a class="btn" href="#/bean/${id}" style="text-align:center">취소</a><button class="btn-primary" data-act="tune-save" data-id="${id}" ${sameRecipe(t.edit, cur) ? 'disabled' : ''}>다음 레시피로 저장</button></div>
+    <div class="btns"><a class="btn" href="#/bean/${id}" style="text-align:center">취소</a><button class="btn-primary" data-act="tune-save" data-id="${id}" ${sameRecipe(t.edit, cur) && !makeCare(t) ? 'disabled' : ''}>수정안 저장</button></div>
   `;
 }
 // 기본 → 지금 → 조정 후: 하나라도 달라진 줄만
@@ -1766,10 +1870,10 @@ function refreshTuneDiff() {
   const b = location.hash.startsWith('#/tune/') && beanById(location.hash.split('/')[2]), t = b && activeTune();
   if (!t) return;
   const cur = beanRecipe(b, view.tuneServe), same = sameRecipe(t.edit, cur), hint = $('#tune-next'), box = document.createElement('div');
-  if (hint) { hint.className = 'hint' + (same ? '' : ' good'); hint.textContent = same ? '바뀌는 값이 없어요.' : `다음 레시피: ${diffText(cur, t.edit)}`; }
+  if (hint) { hint.className = 'hint' + (same ? '' : ' good'); hint.textContent = same ? '레시피 값은 그대로예요.' : `다음 레시피: ${diffText(cur, t.edit)}`; }
   box.innerHTML = tuneCompareHtml(baseRecipe(b, view.tuneServe), cur, t.edit);
   $('#tune-cmp').innerHTML = box.querySelector('#tune-cmp').innerHTML;
-  $('[data-act=tune-save]').disabled = same;
+  $('[data-act=tune-save]').disabled = same && !makeCare(t);
 }
 function tuneCompareHtml(base, cur, next) {
   const now = recipeRows(base, cur), aft = recipeRows(base, next), step = recipeRows(cur, next);
@@ -1784,10 +1888,12 @@ function saveTune(id) {
   const b = beanById(id), t = view.tune, serve = view.tuneServe;
   const cur = beanRecipe(b, serve);
   const change = diffText(cur, t.edit);
-  if (!change) { toast('바뀌는 값이 없어요'); return; }
-  changeRecipe(b, serve, t.edit, `${t.flaws.length ? `맛 체크(${flawText(t.flaws)})` : '직접 조정'} → ${serve === 'ice' ? '아이스 ' : ''}${change}`, { flaws: [...t.flaws] });
+  const care = makeCare(t);
+  if (!change && !care) { toast('바뀌는 값이 없어요'); return; }
+  if (t.flaws.length) setCare(b, t);
+  if (change) changeRecipe(b, serve, t.edit, `${t.flaws.length ? `맛 체크(${flawText(t.flaws)})` : '직접 조정'} → ${serve === 'ice' ? '아이스 ' : ''}${change}`, { flaws: [...t.flaws] });
   save();
-  toast(`다음 추출부터: ${change}`);
+  toast(change ? `다음 추출부터: ${change}` : '다음 추출 화면에서 주의할 점을 알려 드려요');
   view.rserve = serve;
   go('/bean/' + id, true);
 }
@@ -2943,7 +3049,7 @@ document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]');
   if (!el) return;
   const a = el.dataset.act, d = el.dataset;
-  if (el.tagName === 'SELECT' || (el.tagName === 'INPUT' && el.type === 'checkbox' && !['sug', 'keep-snap', 'save-as-bean', 'form-recalc', 'roast-on', 'tune-sug', 'bean-share', 'note-share', 'nf-shared', 'form-useai'].includes(a))) return;
+  if (el.tagName === 'SELECT' || (el.tagName === 'INPUT' && el.type === 'checkbox' && !['sug', 'keep-snap', 'save-as-bean', 'form-recalc', 'roast-on', 'tune-sug', 'cause', 'tune-both', 'bean-share', 'note-share', 'nf-shared', 'form-useai'].includes(a))) return;
 
   switch (a) {
     case 'open-bean': go('/bean/' + d.id); break;
@@ -3030,10 +3136,20 @@ document.addEventListener('click', e => {
     case 'tune-close': session.tune = null; rerender(); break;
     case 'flaw': {
       const t = activeTune(); if (!t) return;
-      t.flaws = t.flaws.includes(d.k) ? t.flaws.filter(k => k !== d.k) : [...t.flaws, d.k];
-      t.manual = {};   // 고른 맛이 바뀌면 추천안부터 다시
+      if (!t.flaws.includes(d.k)) { t.flaws = [...t.flaws, d.k]; t.manual = {}; }   // 고른 맛이 바뀌면 추천안부터 다시
+      t.open = t.open === d.k ? '' : d.k;
       rerender(); break;
     }
+    case 'flaw-off': {
+      const t = activeTune(); if (!t) return;
+      t.flaws = t.flaws.filter(k => k !== d.k); t.manual = {}; t.open = '';
+      t.causes = causesOf(t.causes, t.flaws).map(c => c.k);
+      rerender(); break;
+    }
+    case 'flaw-done': { const t = activeTune(); t.open = ''; rerender(); $('#tune-plan')?.scrollIntoView({ block: 'start' }); break; }
+    case 'cause': { const t = activeTune(); t.causes = el.checked ? [...t.causes, d.k] : t.causes.filter(k => k !== d.k); rerender(); break; }
+    case 'tune-both': { const t = activeTune(); t.both = el.checked; rerender(); break; }
+    case 'care-off': { const b = beanById(d.id); if (b) { delete b.care; save(); rerender(); } break; }
     case 'tune-sug': { const t = activeTune(); t.sugOn[+d.i] = el.checked; rerender(); break; }
     case 'tune-unmanual': { const t = activeTune(); t.manual = {}; rerender(); break; }
     case 'tune-serve': if (view.tuneServe !== d.v) { view.tuneServe = d.v; view.tune = null; rerender(); } break;

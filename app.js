@@ -2,7 +2,7 @@
 // 내 커피 레시피 — 코만단테 기준 핸드드립 레시피 관리
 // 표준 레시피(로스팅별) → 원두별 맞춤 레시피 → 추출 타이머 → 맛 평가 → 자동 보정 제안
 
-const APP_VERSION = '2.13.3';
+const APP_VERSION = '2.13.4';
 const STORE_KEY = 'coffee-recipe-v1';
 const SYNC_KEY = 'coffee-recipe-sync2';  // 동기화 상태 (서버로 보내지 않음)
 const AUTH_KEY = 'coffee-recipe-auth';   // 로그인 정보 { token, loginId, nickname }
@@ -1099,6 +1099,8 @@ function stdStart() {
 
 // ───────── 화면: 원두 목록·상세·등록 ─────────
 
+// '다 마셨어요' 스위치: 꺼짐 = 마시는 중, 켜짐 = 다 마심
+const doneSwitch = b => `<button class="sw ${b.archived ? 'on' : ''}" role="switch" aria-checked="${!!b.archived}" data-act="bean-archive" data-id="${esc(b.id)}"><span>다 마셨어요</span><i></i></button>`;
 function viewBeans() {
   const done = view.beanFilter === 'done';   // 큰 탭 둘: 마시는 중 / 다 마심
   const all = state.beans.map(b => ({ b, stt: beanStatus(b) }));
@@ -1107,7 +1109,7 @@ function viewBeans() {
     const st = beanStats(b.id);
     return `<div class="card tap bean-card ${done ? 'is-done' : 'is-using'}" data-act="open-bean" data-id="${b.id}">
       <div class="row"><div class="grow title">${esc(b.name)}</div>
-        <button class="btn-sm" data-act="bean-archive" data-id="${b.id}">${done ? '↩ 다시 마시기' : '다 마셨어요'}</button></div>
+        ${doneSwitch(b)}</div>
       <div class="muted small">${esc([b.roaster, b.origin].filter(Boolean).join(' · '))}</div>
       <div class="chips">
         ${statusChip(b)}
@@ -1210,7 +1212,7 @@ function viewBean(id) {
     </div>
 
     <div class="btns" style="margin-top:24px">
-      <button data-act="bean-archive" data-id="${id}">${b.archived ? '↩ 다시 마시기' : ':i-check-circle: 다 마셨어요'}</button>
+      ${doneSwitch(b)}
       <button class="btn-danger" data-act="bean-delete" data-id="${id}">삭제</button>
     </div>
   `;
@@ -3472,7 +3474,10 @@ document.addEventListener('click', e => {
       if (!sameRecipe(base, session.base)) { session.base = { ...base }; session.recipe = { ...base }; }
       session.serve = d.v; rerender(); break;
     }
-    case 'bean-archive': { const b = beanById(d.id); b.archived = !b.archived; save(); toast(b.archived ? `'${b.name}' 다 마심으로 옮겼어요` : `'${b.name}' 마시는 중으로 옮겼어요`); rerender(); break; }
+    case 'bean-archive': { const b = beanById(d.id); b.archived = !b.archived; save(); toast(b.archived ? `'${b.name}' 다 마심으로 옮겼어요` : `'${b.name}' 마시는 중으로 옮겼어요`);
+      // 스위치가 움직이는 것을 보여 준 뒤 목록을 옮김
+      document.querySelectorAll('.sw[data-act=bean-archive]').forEach(el => { if (el.dataset.id === d.id) { el.classList.toggle('on', b.archived); el.setAttribute('aria-checked', b.archived); } });
+      const at = location.hash; setTimeout(() => { if (location.hash === at) rerender(); }, 450); break; }
     case 'bean-delete': {
       if (!confirm('원두를 삭제할까요? (추출 기록은 남아요)')) return;
       state.beans = state.beans.filter(b => b.id !== d.id); save(); go('/beans', true); break;

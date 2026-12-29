@@ -1,0 +1,260 @@
+'use strict';
+// 제주 커피지도: 다녀온 카페의 별점·좋은 점·아쉬운 점·컵노트를 지도에 모은다 (state.cafes, 다른 기록과 함께 동기화)
+// 지도·장소 찾기 = 카카오지도 SDK (config.js 의 KAKAO_JS_KEY, 도메인 등록 필요) → 못 불러오면 Leaflet + OpenStreetMap·Photon
+// app.js 보다 먼저 읽히지만 안의 함수는 화면을 그릴 때 불리므로 app.js 의 state·esc·rerender 등을 그대로 쓴다.
+
+const JEJU = [[33.1, 126.13], [33.58, 126.98]];
+const cafeById = id => (state.cafes || []).find(c => c.id === id);
+const cafeStars = n => n ? `<span class="stars-t" aria-label="별점 ${n}점">${'★'.repeat(n)}<i>${'★'.repeat(5 - n)}</i></span>` : '<span class="muted small">별점 없음</span>';
+const hasSpot = c => Number.isFinite(c?.lat) && Number.isFinite(c?.lng);
+// 이 카페에서 마신 컵노트: 컵노트의 '카페' 칸에 적은 이름이 같은 것 (집에서 내린 노트는 뺌)
+const cafeNotes = c => (state.notes || []).filter(n => !n.beanId && normName(n.cafe) && normName(n.cafe) === normName(c.name));
+let noteSeed = null;   // 카페 화면에서 '컵노트 쓰기'를 누르면 카페 이름을 채워 연다
+function takeNoteSeed() { const s = noteSeed; noteSeed = null; return s || {}; }
+
+// ── 화면 ──
+
+function viewMap() {
+  const sort = view.cafeSort || 'star';
+  const list = [...(state.cafes || [])].sort((a, b) => (sort === 'star' ? (b.rating || 0) - (a.rating || 0) : 0) || String(b.visited || '').localeCompare(String(a.visited || '')) || (b.created || 0) - (a.created || 0));
+  const lost = list.filter(c => !hasSpot(c)).length;
+  return `
+    <h1><span class="grow">:i-map-trifold: 제주 커피지도</span></h1>
+    ${memoHtml()}
+    <div id="map-slot" data-mode="list"></div>
+    <div class="muted small" style="margin:6px 2px">${list.length ? `핀의 숫자는 내 별점이에요.${lost ? ` 위치를 안 찍은 ${lost}곳은 목록에만 나와요.` : ''}` : '+ 버튼으로 다녀온 카페를 적으면 지도에 핀이 생겨요.'}</div>
+    <h2>내 카페 (${list.length})</h2>
+    ${list.length > 1 ? `<div class="seg" style="margin-bottom:10px"><button data-act="cafe-sort" data-v="star" class="${sort === 'star' ? 'on' : ''}">별점 높은 순</button><button data-act="cafe-sort" data-v="date" class="${sort === 'date' ? 'on' : ''}">최근 간 순</button></div>` : ''}
+    ${list.map(cafeCard).join('') || '<div class="card empty">아직 적은 카페가 없어요.</div>'}
+    <a class="btn fab" href="#/cafe/new" aria-label="카페 추가" style="display:flex;align-items:center;justify-content:center">+</a>`;
+}
+function cafeCard(c) {
+  return `<div class="card tap" data-act="cafe-open" data-id="${esc(c.id)}">
+    <div class="row"><div class="grow title">${esc(c.name)}</div>${cafeStars(c.rating)}</div>
+    ${c.addr || c.visited ? `<div class="muted small">${esc([c.addr, c.visited].filter(Boolean).join(' · '))}</div>` : ''}
+    ${c.menu ? `<div class="summary">:i-coffee: ${esc(c.menu)}</div>` : ''}
+    ${c.words?.length ? `<div class="chips">${c.words.slice(0, 6).map(w => wordChip(w)).join('')}</div>` : ''}
+    ${c.good ? `<div class="summary"><b class="c-good">좋은 점</b> ${esc(c.good)}</div>` : ''}
+    ${c.bad ? `<div class="summary"><b class="c-bad">아쉬운 점</b> ${esc(c.bad)}</div>` : ''}
+  </div>`;
+}
+function viewCafe(id) {
+  const c = cafeById(id);
+  if (!c) return `<h1><a href="#/map" class="btn-ghost">‹</a>커피지도</h1><div class="empty">카페를 찾을 수 없어요.</div>`;
+  const notes = cafeNotes(c), part = (label, v, cls = '') => v ? `<div class="sub-h ${cls}">${label}</div><div class="method-t">${esc(v)}</div>` : '';
+  return `
+    <h1><a href="#/map" class="btn-ghost" aria-label="지도로">‹</a><span class="grow">${esc(c.name)}</span><a class="btn btn-sm" href="#/cafe/${esc(c.id)}/edit">편집</a></h1>
+    <div class="row">${cafeStars(c.rating)}<span class="muted small">${esc([c.addr, c.visited && `${c.visited} 방문`].filter(Boolean).join(' · '))}</span></div>
+    ${hasSpot(c) ? `<div id="map-slot" class="small-map" data-mode="view" data-id="${esc(c.id)}"></div>` : `<div class="hint">위치를 아직 안 찍었어요. <a href="#/cafe/${esc(c.id)}/edit">지도에 표시하기 ›</a></div>`}
+    <a class="btn btn-block btn-sm" target="_blank" rel="noopener noreferrer" href="https://map.naver.com/p/search/${encodeURIComponent(`제주 ${c.name}`)}">:i-map-pin: 네이버 지도에서 찾기</a>
+    ${c.good || c.bad || c.menu || c.cup || c.words?.length ? `<div class="card" style="margin-top:10px">
+      ${part('좋은 점', c.good, 'c-good')}${part('아쉬운 점', c.bad, 'c-bad')}${part('마신 커피', c.menu)}
+      ${c.words?.length || c.cup ? `<div class="sub-h">컵노트</div>${c.words?.length ? `<div class="chips">${c.words.map(w => wordChip(w)).join('')}</div>` : ''}${c.cup ? `<div class="method-t" style="margin-top:6px">${esc(c.cup)}</div>` : ''}` : ''}
+    </div>` : ''}
+    <h2>이 카페에서 쓴 컵노트 (${notes.length})</h2>
+    ${notes.map(n => noteCard(n)).join('')}
+    <button class="btn-block" data-act="cafe-note" data-id="${esc(c.id)}">:i-notebook: 자세한 컵노트 쓰기</button>
+    <div class="btns" style="margin-top:24px"><button class="btn-danger" data-act="cafe-del" data-id="${esc(c.id)}">삭제</button></div>`;
+}
+function viewCafeForm(id) {
+  const c = id === 'new' ? null : cafeById(id);
+  if (id !== 'new' && !c) return `<div class="empty">카페를 찾을 수 없어요.</div>`;
+  if (!view.cafe) view.cafe = { id: null, name: '', addr: '', lat: null, lng: null, rating: 0, good: '', bad: '', menu: '', cup: '', visited: c ? '' : localDate(), ...structuredClone(c || {}), words: [...(c?.words || [])] };
+  const f = view.cafe, text = (k, label, ph, rows) => `<label class="f">${label}</label>${rows ? `<textarea class="f" data-cafe="${k}" rows="${rows}" placeholder="${ph}">${esc(f[k])}</textarea>` : `<input class="f" data-cafe="${k}" value="${esc(f[k])}" placeholder="${ph}">`}`;
+  return `
+    <h1><a href="${c ? `#/cafe/${esc(c.id)}` : '#/map'}" class="btn-ghost" aria-label="뒤로">‹</a><span class="grow">${c ? '카페 편집' : '카페 추가'}</span></h1>
+    <label class="f">위치 찾기 <span class="muted">(카페 이름·동네·도로 이름)</span></label>
+    <div class="row"><input class="f grow" id="cafe-q" value="${esc(view.cafeQ || '')}" placeholder="예: 풍림다방, 애월리" enterkeyhint="search"><button class="btn-sm" data-act="cafe-find" ${view.cafeBusy ? 'disabled' : ''}>${view.cafeBusy ? '찾는 중' : '찾기'}</button></div>
+    ${view.cafeHits ? `<div class="spots">${view.cafeHits.map((h, i) => `<button data-act="cafe-spot" data-i="${i}"><b>${esc(h.name)}</b><small>${esc([h.kind, h.addr].filter(Boolean).join(' · '))}</small></button>`).join('') || `<div class="hint" style="margin:0">'${esc(view.cafeQ)}'을(를) 찾지 못했어요. <a href="https://map.naver.com/p/search/${encodeURIComponent(`제주 ${view.cafeQ}`)}" target="_blank" rel="noopener noreferrer">네이버 지도에서 위치 보기 ›</a><br>위치를 확인한 뒤 아래 지도를 눌러 핀을 찍어 주세요. 동네 이름(예: 애월리)으로 찾으면 그 근처로 옮겨 가요.</div>`}</div>` : ''}
+    <div id="map-slot" data-mode="pick" data-id="${esc(id)}" style="margin-top:8px"></div>
+    <div class="row" style="margin-top:6px"><span class="grow small" id="cafe-pos">${spotText(f)}</span><button class="btn-sm" data-act="cafe-here">:i-crosshair: 지금 여기</button></div>
+
+    ${text('name', '카페 이름 *', '예: 풍림다방')}
+    ${text('addr', '주소·동네', '예: 구좌읍 송당리')}
+    <label class="f">별점</label>
+    <div class="stars">${[1, 2, 3, 4, 5].map(n => `<button data-act="cafe-rate" data-v="${n}" aria-label="${n}점" class="${f.rating >= n ? 'on' : ''}">★</button>`).join('')}</div>
+    ${text('good', '좋은 점', '예: 산미가 깔끔하고 창가 자리가 조용함', 2)}
+    ${text('bad', '아쉬운 점', '예: 주차가 어렵고 라테는 평범함', 2)}
+    ${text('menu', '마신 커피', '예: 에티오피아 예가체프 핸드드립 7,000원')}
+    <label class="f">컵노트 <span class="muted">(느낀 향미를 눌러요)</span></label>
+    <div class="card picked">${f.words.length ? f.words.map(w => wordChip(w, ` data-act="cafe-word" data-w="${esc(w)}" role="button"`)).join('') + '<span class="muted small">(누르면 빠져요)</span>' : '<span class="muted small">아직 고른 향미가 없어요</span>'}</div>
+    <details class="words-pick" ${view.cafeWords ? 'open' : ''}><summary>향미 고르기</summary>${paletteHtml(new Set(f.words), 'cafe-word')}</details>
+    <textarea class="f" data-cafe="cup" rows="2" placeholder="예: 첫 모금은 자몽, 식으면 꿀처럼 달다" aria-label="컵노트 글">${esc(f.cup)}</textarea>
+    <label class="f">간 날짜</label><input class="f" type="date" data-cafe="visited" value="${esc(f.visited)}">
+    <div class="btns"><button class="btn-primary" data-act="cafe-save">저장</button></div>`;
+}
+const spotText = f => hasSpot(f) ? '✓ 위치를 찍었어요. 지도를 누르거나 핀을 끌면 바뀌어요.' : '지도를 누르면 그 자리에 핀을 찍어요.';
+
+// ── 지도 ── 화면을 다시 그려도 지도 자체는 하나를 계속 옮겨 쓴다 (보던 위치 유지, 그림 다시 안 받음)
+// 카카오지도가 기본. 인터넷이 끊겼거나 도메인이 등록되지 않아 못 불러오면 Leaflet + OpenStreetMap 으로 대신한다.
+
+let kakaoWait = null;
+function loadKakao() {
+  return kakaoWait ??= new Promise((ok, no) => {
+    if (!window.KAKAO_JS_KEY) { no(new Error('no-key')); return; }
+    const el = document.createElement('script'), timer = setTimeout(() => no(new Error('timeout')), 8000);
+    el.src = `https://dapi.kakao.com/v2/maps/sdk.js?appkey=${window.KAKAO_JS_KEY}&autoload=false&libraries=services`;
+    el.onerror = () => { clearTimeout(timer); no(new Error('blocked')); };
+    el.onload = () => { if (!window.kakao?.maps?.load) { el.onerror(); return; } kakao.maps.load(() => { clearTimeout(timer); ok(kakao.maps); }); };
+    document.head.append(el);
+  });
+}
+const pinColor = n => n >= 4 ? '#b3521c' : n === 3 ? '#6b4226' : '#6d6560';
+const pinSvg = n => `<svg xmlns="http://www.w3.org/2000/svg" width="36" height="44" viewBox="0 0 36 44"><path d="M18 42C10 32 3 25 3 16a15 15 0 0 1 30 0c0 9-7 16-15 26z" fill="${pinColor(n | 0)}" stroke="#fff" stroke-width="2"/><text x="18" y="22" text-anchor="middle" font-family="sans-serif" font-size="16" font-weight="800" fill="#fff">${n ? n | 0 : '–'}</text></svg>`;
+
+// 두 지도를 같은 모양으로 쓴다. zoom: 'near' 가게 앞 / 'mid' 동네
+function kakaoDriver(maps, el) {
+  const LL = (a, b) => new maps.LatLng(a, b), LV = { near: 3, mid: 5 };
+  const m = new maps.Map(el, { center: LL(33.37, 126.55), level: 10 });
+  m.addControl(new maps.ZoomControl(), maps.ControlPosition.RIGHT);
+  let pins = [], pop = null;
+  const closePop = () => { pop?.setMap(null); pop = null; };
+  return {
+    name: 'kakao', resize: () => m.relayout(),
+    onClick: f => maps.event.addListener(m, 'click', e => { closePop(); f(e.latLng.getLat(), e.latLng.getLng()); }),
+    save: () => [m.getCenter(), m.getLevel()], restore: v => { m.setLevel(v[1]); m.setCenter(v[0]); },
+    show: (lat, lng, z) => { m.setLevel(LV[z]); m.setCenter(LL(lat, lng)); },
+    jeju: () => m.setBounds(new maps.LatLngBounds(LL(...JEJU[0]), LL(...JEJU[1])), 0, 0, 0, 0),
+    clear: () => { closePop(); pins.forEach(p => p.setMap(null)); pins = []; },
+    pin(c, { popup, drag } = {}) {
+      const p = new maps.Marker({ map: m, position: LL(c.lat, c.lng), title: c.name || '', draggable: !!drag, zIndex: c.rating | 0,
+        image: new maps.MarkerImage('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(pinSvg(c.rating)), new maps.Size(36, 44), { offset: new maps.Point(18, 42) }) });
+      pins.push(p);
+      if (popup) maps.event.addListener(p, 'click', () => {
+        closePop();
+        const box = document.createElement('div'); box.className = 'kpop'; box.innerHTML = popup;
+        pop = new maps.CustomOverlay({ map: m, position: p.getPosition(), content: box, yAnchor: 1, zIndex: 20, clickable: true });
+        m.panTo(p.getPosition());
+      });
+      if (drag) maps.event.addListener(p, 'dragend', () => { const q = p.getPosition(); drag(q.getLat(), q.getLng()); });
+      return { move: (lat, lng) => p.setPosition(LL(lat, lng)) };
+    },
+  };
+}
+function leafletDriver(el) {
+  const LV = { near: 17, mid: 14 }, m = L.map(el, { zoomSnap: 0.25, minZoom: 7, maxZoom: 19 });
+  m.attributionControl.setPrefix(false);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>' }).addTo(m);
+  const pins = L.layerGroup().addTo(m);
+  return {
+    name: 'leaflet', resize: () => m.invalidateSize({ pan: false }), onClick: f => m.on('click', e => f(e.latlng.lat, e.latlng.lng)),
+    save: () => [m.getCenter(), m.getZoom()], restore: v => m.setView(v[0], v[1], { animate: false }),
+    show: (lat, lng, z) => m.setView([lat, lng], LV[z], { animate: false }), jeju: () => m.fitBounds(JEJU, { animate: false }), clear: () => pins.clearLayers(),
+    pin(c, { popup, drag } = {}) {
+      const p = L.marker([c.lat, c.lng], { icon: L.divIcon({ className: '', iconSize: [36, 44], iconAnchor: [18, 42], popupAnchor: [0, -38], html: pinSvg(c.rating) }), title: c.name || '', draggable: !!drag, zIndexOffset: (c.rating | 0) * 100 }).addTo(pins);
+      if (popup) p.bindPopup(popup);
+      if (drag) p.on('dragend', () => { const q = p.getLatLng(); drag(q.lat, q.lng); });
+      return { move: (lat, lng) => p.setLatLng([lat, lng]) };
+    },
+  };
+}
+
+let jmap = null, jmapEl = null, jpick = null, jkey = '', jlist = null, jready = false;
+function mountMap() {
+  const slot = $('#map-slot');
+  if (!slot) return;
+  if (!jready) {   // 처음 한 번: 카카오를 불러 보고 정해지면 다시 그림
+    slot.innerHTML = '<div class="empty">지도를 불러오는 중이에요</div>';
+    if (!mountMap.wait) mountMap.wait = loadKakao().catch(e => { console.warn('kakao map', e.message); return null; }).then(maps => { jready = { maps }; mountMap(); });
+    return;
+  }
+  const mode = slot.dataset.mode, key = `${mode}:${slot.dataset.id || ''}`;
+  if (jmap && jkey === 'list:' && key !== jkey) jlist = jmap.save();
+  if (!jmap) {
+    slot.innerHTML = '';
+    jmapEl = document.createElement('div'); jmapEl.className = 'jmap'; slot.append(jmapEl);
+    jmap = jready.maps ? kakaoDriver(jready.maps, jmapEl) : leafletDriver(jmapEl);
+    jmap.onClick((lat, lng) => { if (jkey.startsWith('pick') && view.cafe) setSpot(lat, lng); });
+  } else slot.append(jmapEl);
+  jmap.resize();
+  const one = mode === 'view' ? cafeById(slot.dataset.id) : mode === 'pick' ? view.cafe : null;
+  if (key !== jkey) {
+    jkey = key;
+    if (hasSpot(one)) jmap.show(one.lat, one.lng, 'near'); else if (mode === 'list' && jlist) jmap.restore(jlist); else jmap.jeju();
+  }
+  jmap.clear(); jpick = null;
+  if (mode === 'pick') { if (hasSpot(one)) drawPick(); return; }
+  for (const c of one ? [one] : state.cafes || []) if (hasSpot(c)) jmap.pin(c, one ? {} : { popup: `<b>${esc(c.name)}</b><br>${cafeStars(c.rating)}${c.menu ? `<br>${esc(c.menu)}` : ''}<br><a href="#/cafe/${esc(c.id)}">자세히 보기 ›</a>` });
+}
+function drawPick() {
+  const f = view.cafe;
+  if (jpick) jpick.move(f.lat, f.lng); else jpick = jmap.pin(f, { drag: (lat, lng) => setSpot(lat, lng) });
+}
+function setSpot(lat, lng, zoom) {
+  const f = view.cafe;
+  f.lat = +lat.toFixed(6); f.lng = +lng.toFixed(6);
+  if (jmap) { drawPick(); if (zoom) jmap.show(f.lat, f.lng, zoom); }
+  const el = $('#cafe-pos'); if (el) el.textContent = spotText(f);
+}
+
+// 카카오 장소 검색(가게 이름) → 없으면 카카오 주소 검색. 카카오를 못 불러왔으면 오류를 내고 OpenStreetMap 으로 넘어간다
+async function kakaoSpots(q) {
+  const maps = await loadKakao(), S = maps.services;
+  const ask = run => new Promise((ok, no) => { const t = setTimeout(() => no(new Error('timeout')), 8000); run((d, st) => { clearTimeout(t); st === S.Status.OK ? ok(d) : st === S.Status.ZERO_RESULT ? ok([]) : no(new Error('kakao ' + st)); }); });
+  const bounds = new maps.LatLngBounds(new maps.LatLng(33.05, 126.1), new maps.LatLng(33.65, 127));
+  const shops = (await ask(cb => new S.Places().keywordSearch(q, cb, { bounds, size: 10 })))
+    .map(x => ({ lat: +x.y, lng: +x.x, name: x.place_name, addr: x.road_address_name || x.address_name, kind: String(x.category_name || '').split(' > ').pop(), shop: true }));
+  if (shops.length) return shops;
+  return (await ask(cb => new S.Geocoder().addressSearch(q, cb))).map(x => ({ lat: +x.y, lng: +x.x, name: x.address_name, addr: '', kind: '주소', shop: false }))
+    .filter(x => x.lat > 33 && x.lat < 34 && x.lng > 126 && x.lng < 127.1);
+}
+async function osmSpots(q) {
+  const res = await fetch(`https://photon.komoot.io/api/?limit=6&lang=default&bbox=126.1,33.05,127.0,33.65&q=${encodeURIComponent(q)}`);
+  if (!res.ok) throw new Error('찾기 서버가 응답하지 않아요');
+  return ((await res.json()).features || []).map(x => {
+    const p = x.properties || {}, [lng, lat] = x.geometry?.coordinates || [], s = k => typeof p[k] === 'string' ? p[k] : '';
+    return { lat, lng, name: s('name') || q, addr: [...new Set([s('city'), s('district'), s('locality'), [s('street'), /^\d+(-\d+)?$/.test(s('housenumber')) ? s('housenumber') : ''].filter(Boolean).join(' ')].filter(Boolean))].join(' '), shop: ['amenity', 'shop'].includes(p.osm_key) };
+  }).filter(hasSpot);
+}
+async function findSpots() {
+  const q = $('#cafe-q').value.trim(), v = view;
+  if (!q || v.cafeBusy) { if (!q) toast('찾을 이름을 입력하세요'); return; }
+  v.cafeQ = q; v.cafeBusy = true; rerender();
+  try { v.cafeHits = await kakaoSpots(q); if (!v.cafeHits.length) v.cafeHits = await osmSpots(q); }
+  catch (e) {   // 카카오를 못 쓰면 OpenStreetMap 으로
+    try { v.cafeHits = await osmSpots(q); } catch (e2) { v.cafeHits = null; toast('위치를 찾지 못했어요. 인터넷을 확인하거나 지도를 눌러 찍어 주세요'); }
+  }
+  finally { v.cafeBusy = false; if (view === v) rerender(); }
+}
+function useHere() {
+  const v = view;
+  if (!navigator.geolocation) { toast('이 기기에서는 현재 위치를 쓸 수 없어요'); return; }
+  toast('현재 위치를 찾는 중이에요');
+  navigator.geolocation.getCurrentPosition(p => { if (view === v && v.cafe) setSpot(p.coords.latitude, p.coords.longitude, 'near'); },
+    () => toast('현재 위치를 가져오지 못했어요. 위치 권한을 확인하거나 지도를 눌러 찍어 주세요'), { enableHighAccuracy: true, timeout: 12000 });
+}
+function saveCafe() {
+  const f = view.cafe, name = f.name.trim();
+  if (!name) { toast('카페 이름을 입력하세요'); document.querySelector('[data-cafe=name]')?.focus(); return; }
+  const data = { ...f, name };
+  for (const k of ['addr', 'good', 'bad', 'menu', 'cup']) data[k] = String(f[k] || '').trim();
+  state.cafes = state.cafes || [];
+  const old = f.id && cafeById(f.id);
+  if (old) Object.assign(old, data);
+  else { data.id = uid(); data.created = Date.now(); state.cafes.unshift(data); }
+  save(); view.cafe = null; toast('카페를 저장했어요'); go('/cafe/' + data.id, true);
+}
+
+// 카페 화면의 버튼 (app.js 클릭 처리에서 불림)
+function cafeAct(a, d) {
+  const f = view.cafe;
+  switch (a) {
+    case 'cafe-open': go('/cafe/' + d.id); break;
+    case 'cafe-sort': view.cafeSort = d.v; rerender(); break;
+    case 'cafe-find': findSpots(); break;
+    case 'cafe-spot': {
+      const h = view.cafeHits[+d.i];
+      if (h.shop && !f.name.trim()) f.name = h.name;
+      if (!f.addr.trim()) f.addr = h.shop ? h.addr : [h.addr, h.name].filter((x, i, l) => x && !(i && l[0].includes(x))).join(' ');
+      view.cafeHits = null; setSpot(h.lat, h.lng, h.shop ? 'near' : 'mid'); rerender(); break;
+    }
+    case 'cafe-here': useHere(); break;
+    case 'cafe-rate': f.rating = f.rating === +d.v ? 0 : +d.v; rerender(); break;
+    case 'cafe-word': f.words = f.words.includes(d.w) ? f.words.filter(w => w !== d.w) : [...f.words, d.w]; rerender(); break;
+    case 'cafe-save': saveCafe(); break;
+    case 'cafe-note': noteSeed = { cafe: cafeById(d.id).name }; go('/note/new'); break;
+    case 'cafe-del':
+      if (!confirm('이 카페를 지도에서 삭제할까요? (컵노트 탭에 쓴 노트는 남아요)')) return;
+      state.cafes = state.cafes.filter(c => c.id !== d.id); save(); go('/map', true); break;
+  }
+}

@@ -445,3 +445,33 @@ h1 .ei { color: var(--brand); width: 1.35em; height: 1.35em; }
 #app { position: relative; }
 .fab { position: absolute; top: 10px; right: 16px; bottom: auto; width: 44px; height: 44px; font-size: 24px; box-shadow: none; }
 #app:has(.fab) { padding-bottom: 24px; }
+
+/* v2.13 메뉴 메모 */
+.memo { display: block; width: 100%; text-align: left; font-weight: 400; padding: 12px 14px; margin: 0 0 12px; border-radius: 12px; background: color-mix(in srgb, var(--sour) 20%, var(--surface)); border: 1px solid color-mix(in srgb, var(--sour) 55%, var(--line)); }
+.memo-h { display: block; font-size: 13px; font-weight: 700; color: var(--muted); }
+.memo small { font-weight: 400; color: var(--muted); }
+.memo-t { display: block; margin-top: 4px; font-size: 16px; font-weight: 600; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.memo-new { background: transparent; border-style: dashed; padding: 9px 12px; font-size: 14px; color: var(--muted); }
+.memo .btns { margin-top: 8px; }
+/* 물·사용 기물 */
+.gear { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin-top: 8px; font-size: 14px; font-weight: 400; color: var(--text); }
+.gear span { color: var(--muted); }
+.ei.i-drop { color: var(--ice); }
+.gx-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.gx-chips button { font-size: 13px; font-weight: 500; padding: 7px 11px; min-height: 36px; border-radius: 99px; text-align: left; }
+#actual-ed .gear-more { padding: 8px 0 0; margin: 8px 0 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; }
+table.cmp tr.wrap td { white-space: normal; }
+/* 제주 커피지도 */
+#map-slot { height: min(56vh, 380px); border-radius: var(--radius); overflow: hidden; border: 1px solid var(--line); background: var(--surface2); }
+#map-slot.small-map { height: 200px; margin: 10px 0; }
+.jmap { height: 100%; position: relative; z-index: 0; isolation: isolate; font: inherit; }
+.jmap .leaflet-popup-content { font-size: 14px; line-height: 1.6; color: #2a1d14; }
+.jmap .leaflet-popup-content a { color: #6b4226; font-weight: 700; }
+.kpop { transform: translateY(-46px); background: #fff; color: #2a1d14; border-radius: 12px; padding: 10px 14px; font-size: 14px; line-height: 1.6; box-shadow: 0 2px 10px rgba(0, 0, 0, .3); width: max-content; max-width: 230px; white-space: normal; word-break: keep-all; }
+.kpop a { color: #6b4226; font-weight: 700; display: inline-block; padding: 4px 0; }
+.jmap button { min-height: 0; border-radius: 0; }
+.stars-t { color: var(--accent); white-space: nowrap; } .stars-t i { color: var(--line); font-style: normal; }
+.c-good { color: var(--good); } .c-bad { color: var(--warn); }
+.spots { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.spots button { text-align: left; background: var(--surface); border: 1px solid var(--line); padding: 9px 12px; }
+.spots b, .spots small { display: block; } .spots small { font-weight: 400; color: var(--muted); }

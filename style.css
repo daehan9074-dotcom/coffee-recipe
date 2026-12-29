@@ -451,7 +451,9 @@ h1 .ei { color: var(--brand); width: 1.35em; height: 1.35em; }
 .memo-h { display: block; font-size: 13px; font-weight: 700; color: var(--muted); }
 .memo small { font-weight: 400; color: var(--muted); }
 .memo-t { display: block; margin-top: 4px; font-size: 16px; font-weight: 600; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
-.memo-new { background: transparent; border-style: dashed; padding: 9px 12px; font-size: 14px; color: var(--muted); }
+.memo-add { display: flex; align-items: center; gap: 5px; min-height: 40px; margin: -6px 0 6px; padding: 4px 2px; background: none; border: 0; font-size: 13px; font-weight: 500; color: var(--muted); }
+.memo-q { margin: 10px 0 6px; font-size: 13px; font-weight: 700; color: var(--muted); }
+.memo-tabs button { flex: 1 1 30%; }
 .memo .btns { margin-top: 8px; }
 /* 물·사용 기물 */
 .gear { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin-top: 8px; font-size: 14px; font-weight: 400; color: var(--text); }
@@ -487,3 +489,10 @@ table.cmp tr.wrap td { white-space: normal; }
 .sw.on i::after { opacity: 1; }
 .btns .sw { font-size: 15px; }
 @media (prefers-reduced-motion: reduce) { .sw i, .sw i::before, .sw i::after { transition: none; } }
+
+/* 카페 방문 기록 · 컵노트 고르기 */
+.stars-t b { font-size: 1.15em; }
+.cafe-sum { gap: 12px; } .cafe-sum .stars-t { font-size: 22px; } .cafe-sum small { display: block; }
+.day-h { display: flex; align-items: baseline; gap: 8px; margin: 16px 2px 6px; font-variant-numeric: tabular-nums; }
+.nflt { display: grid; gap: 8px; margin-bottom: 12px; } .nflt .f { margin: 0; }
+.two .stars button { padding-left: 2px; padding-right: 2px; min-width: 0; }

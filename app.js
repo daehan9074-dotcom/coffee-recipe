@@ -2,7 +2,7 @@
 // 내 커피 레시피 — 코만단테 기준 핸드드립 레시피 관리
 // 표준 레시피(로스팅별) → 원두별 맞춤 레시피 → 추출 타이머 → 맛 평가 → 자동 보정 제안
 
-const APP_VERSION = '2.13.4';
+const APP_VERSION = '2.14.0';
 const STORE_KEY = 'coffee-recipe-v1';
 const SYNC_KEY = 'coffee-recipe-sync2';  // 동기화 상태 (서버로 보내지 않음)
 const AUTH_KEY = 'coffee-recipe-auth';   // 로그인 정보 { token, loginId, nickname }
@@ -958,7 +958,7 @@ function render() {
   const p = h.split('/').filter(Boolean);
   const key = h;
   if (view.key !== key) storeMemo();   // 저장을 안 누르고 다른 메뉴로 가도 메모는 남긴다
-  if (view.key !== key) view = { key, notesMode: view.notesMode, rserve: view.rserve };
+  if (view.key !== key) view = { key, notesMode: view.notesMode, rserve: view.rserve, nflt: view.nflt };
   if (p[0] !== 'brew') { clearInterval(timerInt); timerInt = null; }
   if (p[0] !== 'note') { clearInterval(noteTimerInt); noteTimerInt = null; }
 
@@ -1002,23 +1002,35 @@ function go(hash, replace) {
 }
 function rerender() { const y = window.scrollY; render(); window.scrollTo(0, y); }
 
-// ───────── 모든 메뉴 맨 위에 보이는 메모 ─────────
-// 자꾸 하는 실수처럼 계속 봐야 할 것을 적어 둔다. 메모는 하나이고 어느 메뉴에서 고쳐도 같다: state.memos = [{ id: 'all', text }]
-// 처음 만든 2.13.0 은 메뉴마다 따로 저장했다 → 'all' 이 아직 없으면 그때 적은 것을 모아서 보여 준다
-const memoText = () => { const l = state.memos || [], m = l.find(x => x.id === 'all'); return m ? m.text : [...new Set(l.map(x => x.text).filter(Boolean))].join('\n'); };
-function memoHtml() {
-  if (view.memo) return `<div class="memo"><textarea class="f" id="memo-ed" aria-label="메모" rows="4" maxlength="5000" placeholder="예: 습관적으로 물을 빨리 붓는다 → 물줄기 가늘게, 천천히">${esc(view.memo.text)}</textarea><div class="btns"><button class="btn-primary btn-sm" data-act="memo-done">저장</button></div></div>`;
-  const t = memoText();
-  return t ? `<button class="memo" data-act="memo-edit"><span class="memo-h">:i-note-pencil: 내 메모 <small>눌러서 고치기</small></span><span class="memo-t">${esc(t)}</span></button>`
-    : `<button class="memo memo-new" data-act="memo-edit">:i-note-pencil: 메모 적기 <small>자꾸 하는 실수를 적어 두면 모든 메뉴에 보여요</small></button>`;
+// ───────── 메뉴 맨 위에 보이는 메모 ─────────
+// 자꾸 하는 실수처럼 계속 봐야 할 것을 적고, 보일 메뉴를 고른다: state.memos = [{ id, text, tabs: ['home', …] }]
+// tabs 가 없는 것은 2.13.4 까지 적은 메모(모든 메뉴에 보임). 그때는 'all' 하나만 썼고, 더 전에는 메뉴마다 따로라 'all' 이 있으면 나머지는 옛것이다
+const MEMO_TABS = [['home', '추출'], ['beans', '원두'], ['notes', '컵노트'], ['map', '커피지도'], ['share', '공유'], ['settings', '설정']];
+const memoTabs = m => m.tabs || MEMO_TABS.map(([k]) => k);
+function memoList() {
+  const l = state.memos || [], one = l.some(m => m.id === 'all'), seen = new Set();
+  return l.filter(m => m.text && (m.tabs || ((!one || m.id === 'all') && !seen.has(m.text) && seen.add(m.text))));
+}
+function memoHtml(tab) {   // 추출하는 화면도 '추출' 메뉴로 친다
+  const ed = view.memo, list = memoList().filter(m => memoTabs(m).includes(tab));
+  const form = () => `<div class="memo"><textarea class="f" id="memo-ed" aria-label="메모" rows="3" maxlength="5000" placeholder="예: 습관적으로 물을 빨리 붓는다 → 물줄기 가늘게, 천천히">${esc(ed.text)}</textarea>
+    <div class="memo-q">어느 메뉴에 보일까요?</div>
+    <div class="seg memo-tabs">${MEMO_TABS.map(([k, n]) => `<button class="${ed.tabs.includes(k) ? 'on' : ''}" aria-pressed="${ed.tabs.includes(k)}" data-act="memo-tab" data-k="${k}">${n}</button>`).join('')}</div>
+    <div class="btns"><button class="btn-primary" data-act="memo-done">저장</button>${ed.id ? '<button class="btn-danger" data-act="memo-del">삭제</button>' : '<button data-act="memo-cancel">취소</button>'}</div></div>`;
+  return list.map(m => ed && ed.id === m.id ? form() : `<button class="memo" data-act="memo-edit" data-id="${esc(m.id)}"><span class="memo-h">:i-note-pencil: 내 메모 <small>눌러서 고치기</small></span><span class="memo-t">${esc(m.text)}</span></button>`).join('')
+    + (ed ? (ed.id ? '' : form()) : `<button class="memo-add" data-act="memo-edit" data-k="${tab}">:i-note-pencil: ${list.length ? '메모 더 적기' : '메모 적기'}</button>`);
 }
 function storeMemo() {
-  if (!view.memo || !auth) return;
-  const text = view.memo.text.trim();
-  if (text === memoText()) return;
-  state.memos = state.memos || [];
-  const m = state.memos.find(x => x.id === 'all');
-  if (m) m.text = text; else state.memos.push({ id: 'all', text });
+  const ed = view.memo;
+  if (!ed || !auth) return;
+  const text = ed.text.trim(), old = ed.id && (state.memos || []).find(m => m.id === ed.id);
+  if (!text && !ed.id) return;
+  if (old && old.text === text && memoTabs(old).join() === ed.tabs.join()) return;
+  state.memos = memoList().filter(m => text || m.id !== ed.id);   // 내용을 비우면 지움
+  if (text) {
+    const m = state.memos.find(x => x.id === ed.id);
+    if (m) { m.text = text; m.tabs = [...ed.tabs]; } else { ed.id = ed.id || uid(); state.memos.push({ id: ed.id, text, tabs: [...ed.tabs] }); }
+  }
   save();
 }
 
@@ -1031,7 +1043,7 @@ function viewHome() {
     .sort((x, y) => STATUS_ORDER.indexOf(x.stt) - STATUS_ORDER.indexOf(y.stt) || (y.st.last || y.b.created) - (x.st.last || x.b.created));
   return `
     <h1>:i-coffee: 추출</h1>
-    ${memoHtml()}
+    ${memoHtml('home')}
     ${session && session.running ? `<div class="hint"><a href="#/brew/${session.src.type}/${session.src.id}">추출 진행 중 — 타이머로 돌아가기 ›</a></div>` : ''}
     <a class="btn btn-primary btn-block std-go" href="#/std">:i-clipboard-text: 표준 레시피로 추출<small>로스팅을 고르고 원두량·분쇄·물 붓기를 맞춘 뒤 추출해요</small></a>
     <a class="btn btn-block" href="#/grind" style="text-align:center;margin-top:8px">:i-calculator: 분쇄도 계산기 <small class="muted">미크론 → 클릭</small></a>
@@ -1125,7 +1137,7 @@ function viewBeans() {
     `${done ? '' : `<h2>${STATUS[k].ico} ${STATUS[k].label} <span class="muted small">${count(k)} · ${STATUS[k].desc}</span></h2>`}${all.filter(x => x.stt === k).map(card).join('')}`).join('');
   return `
     <h1><span class="grow">:i-coffee-bean: 내 원두</span></h1>
-    ${memoHtml()}
+    ${memoHtml('beans')}
     <div class="bean-tabs">
       <button data-act="bean-filter" data-v="using" class="${done ? '' : 'on'}" aria-pressed="${!done}"><span>:i-coffee: 마시는 중</span><b>${using}</b></button>
       <button data-act="bean-filter" data-v="done" class="t-done ${done ? 'on' : ''}" aria-pressed="${done}"><span>:i-check-circle: 다 마심</span><b>${count('done')}</b></button>
@@ -1387,7 +1399,7 @@ function viewBrew(type, id) {
   const gElapsed = g.start ? (Date.now() - g.start) / 1000 : g.done || 0;
   return `
     <h1><a href="${bean ? '#/bean/' + bean.id : '#/std'}" class="btn-ghost">‹</a><span class="grow">${esc(title)}</span>${no ? `<span class="chip no-chip">${no}차</span>` : ''}</h1>
-    ${memoHtml()}
+    ${memoHtml('home')}
     ${careBoxHtml(bean)}
     <div class="seg" style="margin-bottom:10px">
       <button data-act="serve-set" data-v="hot" class="${session.serve === 'hot' ? 'on' : ''}">:i-coffee: 핫</button>
@@ -2079,7 +2091,7 @@ function brewCard(x, list) {
 function viewSettings() {
   return `
     <h1>:i-gear-six: 설정</h1>
-    ${memoHtml()}
+    ${memoHtml('settings')}
     <label class="f">그라인더</label>
     <div class="seg">${Object.entries(GRINDERS).map(([k, g]) => `<button data-act="grinder" data-v="${k}" class="${state.settings.grinderId === k ? 'on' : ''}">${g.name}</button>`).join('')}</div>
     <div class="muted small" style="margin-top:4px">클릭 수는 그라인더에 맞게 자동 환산돼요 (C40 1클릭 ≈ 30µm, Red Clix 1클릭 ≈ 15µm). <a href="#/grind">분쇄도 계산기 ›</a></div>
@@ -2391,7 +2403,7 @@ async function runSync() {
     for (let i = 0; i < 3; i++) {
       const r = await Api.call('pull', { token: auth.token });
       if (r.user && r.user.nickname !== auth.nickname) { auth = { ...auth, ...r.user }; saveAuth(); }
-      const merged = r.state ? linkNotes(mergeStates(state, upgradeStandard(r.state))) : state;
+      const merged = r.state ? linkCafes(linkNotes(mergeStates(state, upgradeStandard(r.state)))) : state;
       if (dataJson(merged) !== dataJson(state)) { state = merged; save(false); resetSnap(); changed = true; }
       if (r.state && dataJson(state) === dataJson(r.state)) break;   // 서버와 같으면 올릴 것 없음
       try { await Api.call('push', { token: auth.token, base: r.updatedAt, state, tables: sheetTables() }); break; }
@@ -2600,7 +2612,7 @@ function viewShare() {
   const list = q ? items.filter(x => JSON.stringify(x.data.bean || x.data.note || {}).toLowerCase().includes(q) || x.nickname.toLowerCase().includes(q)) : items;
   return `
     <h1><span class="grow">:i-share-network: 공유</span><button class="btn-sm" data-act="share-reload">${sharedBusy ? `<span class="btn-bean">${BEAN_SVG}</span>` : '새로고침'}</button></h1>
-    ${memoHtml()}
+    ${memoHtml('share')}
     <div class="seg">
       <button data-act="share-kind" data-v="bean" class="${kind === 'bean' ? 'on' : ''}">:i-coffee-bean: 원두 레시피</button>
       <button data-act="share-kind" data-v="note" class="${kind === 'note' ? 'on' : ''}">:i-notebook: 컵노트</button>
@@ -2859,7 +2871,7 @@ function mirrorNote(x, n) {
   if (n.shared) { const { words, memo, mt, ...rest } = x; n.brew = { ...rest, no: brewNo(x) }; } else delete n.brew;
 }
 function cleanNote(f) {
-  const { field, alerted, ...data } = f, provided = splitWords(f.providedText);
+  const { field, alerted, day, back, ...data } = f, provided = splitWords(f.providedText);
   data.beanName = (f.beanName || '').trim(); data.memo = (f.memo || '').trim();
   data.providedHit = Object.fromEntries(Object.entries(f.providedHit).filter(([w]) => provided.includes(w)));
   return data;
@@ -2917,31 +2929,68 @@ function noteCard(n, inBean) {
     ${x?.applied ? `<div class="summary">:i-wrench: 다음 레시피: ${esc(x.applied)}</div>` : ''}
   </div>`;
 }
+// ── 컵노트 고르기: 어디서 마셨나(내가 내린 것 / 카페) → 원두·카페 → 커피 종류 → 이름 ──
+const isHome = n => !!(n.beanId || brewOf(n));
+// 종류는 따로 적지 않고 커피 이름·산지에 적힌 말로 찾는다. 앞의 것이 먼저이고, 찾은 말은 지우고 다음을 본다 (핑크버번 ≠ 버번, 인도네시아 ≠ 인도)
+const COFFEE_KINDS = [
+  ['품종', [['게이샤', /게이샤|게샤|gei?sha/i], ['핑크버번', /핑크\s*버번|pink\s*bourbon/i], ['버번', /버번|부르봉|bourbon/i], ['티피카', /티피카|typica/i], ['카투아이', /카투아이|catua[ií]/i], ['카투라', /카투라|caturra/i], ['카스티요', /카스티[요조]|castillo/i],
+    ['SL28·SL34', /SL\s*-?\s*(28|34)/i], ['파카마라', /파카마라|pacamara/i], ['마라고지페', /마라고지[페뻬]|maragogype/i], ['시드라', /시드라|sidra/i], ['치로소', /치로소|chiroso/i], ['자바', /자바|\bjava\b/i], ['에티오피아 토착종', /토착종|헤어룸|에어룸|heirloom|741(10|12|58)/i], ['로부스타', /로부스타|robusta/i]]],
+  ['나라', [['에티오피아', /에티오피아|예가체프|시다마|시다모|구지|ethiopia/i], ['케냐', /케냐|kenya/i], ['콜롬비아', /콜롬비아|colombia/i], ['파나마', /파나마|panama/i], ['코스타리카', /코스타리카|costa\s*rica/i], ['과테말라', /과테말라|guatemala/i], ['브라질', /브라질|brazil/i], ['온두라스', /온두라스|honduras/i], ['엘살바도르', /엘살바도르|el\s*salvador/i], ['니카라과', /니카라[과구]아?|nicaragua/i],
+    ['페루', /페루|\bperu\b/i], ['볼리비아', /볼리비아|bolivia/i], ['에콰도르', /에콰도르|ecuador/i], ['멕시코', /멕시코|mexico/i], ['르완다', /르완다|rwanda/i], ['부룬디', /부룬디|burundi/i], ['탄자니아', /탄자니아|tanzania/i], ['인도네시아', /인도네시아|수마트라|만델링|indonesia|sumatra/i], ['인도', /인도|\bindia\b/i], ['예멘', /예멘|yemen/i], ['중국', /중국|윈난|운남|yunnan/i], ['하와이', /하와이|코나|hawaii|\bkona\b/i], ['자메이카', /자메이카|블루\s*마운틴|jamaica/i]]],
+  ['메뉴', [['블렌드', /블렌드|블렌딩|blend/i], ['에스프레소', /에스프레소|espresso/i], ['아메리카노', /아메리카노|롱블랙|americano/i], ['라테·카푸치노', /라[떼테]|카푸치노|플랫\s*화이트|latte|cappuccino/i], ['콜드브루', /콜드\s*브루|더치|cold\s*brew/i]]],
+];
+function noteKinds(n) {
+  const b = n.beanId && beanById(n.beanId), out = [];
+  let t = [n.beanName, n.region, b?.name, b?.origin].filter(Boolean).join(' / ');
+  for (const [, list] of COFFEE_KINDS) for (const [name, re] of list) if (re.test(t)) { out.push(name); t = t.replace(new RegExp(re.source, 'gi'), ' '); }
+  const p = n.process || b?.process;
+  if (PROCESS[p] && p !== 'etc') out.push('p:' + p);
+  return out;
+}
+const kindGroups = () => [...COFFEE_KINDS.map(([g, list]) => [g, list.map(([k]) => [k, k])]), ['가공', Object.entries(PROCESS).filter(([k]) => k !== 'etc').map(([k, v]) => ['p:' + k, v.label])]];
+const noteWho = n => n.beanId || (brewOf(n) ? 'std' : 'c:' + normName(n.cafe));
+function pickNotes(f, skipKind) {
+  const q = normName(f.q);
+  return (state.notes || []).filter(n => (!f.src || (f.src === 'home') === isHome(n)) && (!f.who || noteWho(n) === f.who) && (skipKind || !f.kind || noteKinds(n).includes(f.kind))
+    && (!q || normName([n.beanName, n.region, n.cafe, n.memo, ...noteTasted(n)].join(' ')).includes(q))).sort((a, b) => (b.at || 0) - (a.at || 0));
+}
+const starAvg = list => { const l = list.map(n => n.rating).filter(Boolean); return l.length ? r1(l.reduce((a, x) => a + x, 0) / l.length) : 0; };
+function noteListHtml() {
+  const f = view.nflt || {}, list = pickNotes(f), on = f.src || f.kind || f.q, avg = starAvg(list);
+  return `<div class="row" style="margin:4px 2px 8px"><b class="grow">${on ? '고른 노트' : '모든 노트'} ${list.length}개${avg ? ` <span class="muted small">평균 ★ ${avg}</span>` : ''}</b>${on ? '<button class="btn-sm" data-act="nflt-clear">전체 보기</button>' : ''}</div>`
+    + (list.length ? list.map(n => noteCard(n)).join('') : `<div class="card empty">${on ? '조건에 맞는 노트가 없어요.' : '아직 노트가 없어요.<br><span class="small">추출을 마치면 노트를 쓰고, 카페에서 마신 커피는 + 로 적어요.</span>'}</div>`);
+}
+function noteFilterHtml() {
+  const f = view.nflt || {}, opt = (v, l, cur) => `<option value="${esc(v)}" ${v === (cur || '') ? 'selected' : ''}>${esc(l)}</option>`;
+  const who = new Map(), kinds = {};
+  if (f.src) for (const n of pickNotes({ src: f.src })) {
+    const k = noteWho(n), o = who.get(k) || { n: 0, name: k === 'std' ? '표준 레시피' : k === 'c:' ? '카페 이름 안 적음' : n.beanId ? beanById(n.beanId)?.name || n.beanName : n.cafe.trim() };
+    o.n++; who.set(k, o);
+  }
+  pickNotes(f, true).forEach(n => noteKinds(n).forEach(k => { kinds[k] = (kinds[k] || 0) + 1; }));
+  const groups = kindGroups().map(([g, l]) => [g, l.filter(([k]) => kinds[k] || k === f.kind)]).filter(([, l]) => l.length);
+  return `<div class="seg">${[['', '전체'], ['home', '내가 내린 것'], ['cafe', '카페에서']].map(([v, l]) => `<button data-act="nflt-src" data-v="${v}" class="${(f.src || '') === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+    ${f.src ? `<select class="f" data-act="nflt" data-k="who" aria-label="${f.src === 'cafe' ? '카페' : '원두'}">${opt('', f.src === 'cafe' ? '모든 카페' : '모든 원두', f.who)}${[...who].sort((a, b) => b[1].n - a[1].n).map(([k, o]) => opt(k, `${o.name} (${o.n})`, f.who)).join('')}</select>` : ''}
+    <select class="f" data-act="nflt" data-k="kind" aria-label="커피 종류">${opt('', '모든 커피 종류', f.kind)}${groups.map(([g, l]) => `<optgroup label="${g}">${l.map(([k, n]) => opt(k, `${n} (${kinds[k] || 0})`, f.kind)).join('')}</optgroup>`).join('')}</select>
+    <input class="f" id="nflt-q" value="${esc(f.q || '')}" placeholder="이름·향미로 찾기 (예: 게이샤, 자몽)" aria-label="이름·향미로 찾기" enterkeyhint="search">`;
+}
 function viewNotes() {
-  const notes = state.notes || [], flt = view.filter || '';
-  const list = notes.filter(n => !flt || (flt === 'cafe' ? !n.beanId && !brewOf(n) : flt === 'std' ? !n.beanId && brewOf(n) : n.beanId === flt));
+  const notes = state.notes || [];
   const prof = tasteProfile(notes);
   const total = prof.reduce((a, x) => a + x.n, 0);
   return `
     <h1><span class="grow">:i-notebook: 컵노트</span></h1>
-    ${memoHtml()}
+    ${memoHtml('notes')}
     <div class="seg" style="margin-bottom:8px"><button data-act="notes-mode" data-v="notes" class="${view.notesMode !== 'compare' ? 'on' : ''}">컵노트 ${notes.length}</button><button data-act="notes-mode" data-v="compare" class="${view.notesMode === 'compare' ? 'on' : ''}">:i-scales: 비교 시음 ${(state.compares || []).length}</button></div>
     ${view.notesMode === 'compare' ? viewCompareList() : `
-    <div class="muted small">추출하고 쓴 노트와 카페에서 마신 커피 노트가 모두 여기에 모여요.</div>
     ${prof.length ? `<h2>내 취향 (노트에 자주 적은 계열)</h2>
       <div class="card"><div class="taste-bar">${prof.map(({ g, n }) => `<i style="flex:${n};background:${g.color}" title="${esc(g.label)}"></i>`).join('')}</div>
       <div class="chips">${prof.slice(0, 5).map(({ g, n }) => `<span class="chip wchip" style="--wc:${g.color}">${esc(g.label)} ${Math.round(n / total * 100)}%</span>`).join('')}</div>
       <div class="muted small" style="margin-top:6px">별점 2개 이하거나 '내 입맛은 아님'인 노트는 빼고 셌어요.</div></div>` : ''}
-    <h2>내 노트 (${list.length})</h2>
-    <select class="f" data-act="log-filter" style="margin-bottom:10px">
-      <option value="">전체 (${notes.length})</option>
-      <option value="cafe" ${flt === 'cafe' ? 'selected' : ''}>카페·밖에서 마신 커피</option>
-      <option value="std" ${flt === 'std' ? 'selected' : ''}>표준 레시피</option>
-      ${state.beans.map(b => `<option value="${b.id}" ${flt === b.id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}
-    </select>
-    ${list.length ? list.map(n => noteCard(n)).join('')
-      : `<div class="card empty">아직 노트가 없어요.<br><span class="small">추출을 마치면 노트를 쓰고, 카페에서 마신 커피는 + 로 적어요.</span></div>`}
-    <a class="btn fab" href="#/note/new" style="display:flex;align-items:center;justify-content:center">+</a>`}
+    <h2>날짜순 노트</h2>
+    ${notes.length ? `<div class="nflt">${noteFilterHtml()}</div>` : ''}
+    <div id="note-list">${noteListHtml()}</div>
+    <a class="btn fab" href="#/note/new" aria-label="컵노트 쓰기" style="display:flex;align-items:center;justify-content:center">+</a>`}
   `;
 }
 function viewCompareList() {
@@ -2979,7 +3028,8 @@ function viewNote(id) {
   if (!n) return `<div class="empty">컵노트를 찾을 수 없어요.</div>`;
   return `
     <h1><a href="#/notes" class="btn-ghost">‹</a><span class="grow">${esc(n.beanName || '컵노트')}</span><a class="btn btn-sm" href="#/note/${id}/edit">편집</a></h1>
-    <div class="muted small">${fmtDT(n.at)}${n.beanId && beanById(n.beanId) ? ` · <a href="#/bean/${n.beanId}">내 원두 보기 ›</a>` : ''}</div>
+    <div class="muted small">${fmtDT(n.at)}${n.beanId && beanById(n.beanId) ? ` · <a href="#/bean/${n.beanId}">내 원두 보기 ›</a>` : ''}${!isHome(n) && cafeByName(n.cafe) ? ` · <a href="#/cafe/${esc(cafeByName(n.cafe).id)}">${esc(n.cafe)} 기록 모두 보기 ›</a>` : ''}</div>
+    ${!isHome(n) && n.rating ? `<div style="margin:6px 0">${cafeStars(n.rating)}</div>` : ''}
     ${noteBrewHtml(brewOf(n), n)}${brewOf(n) ? `<a class="btn btn-block" style="text-align:center;margin-bottom:10px" href="#/note/${id}/edit">:i-pencil-simple: 맛 평가·잘못 내린 점 고치기</a>` : ''}
     ${noteDetailHtml(n)}
     ${sameCoffeeHtml(n)}
@@ -3064,7 +3114,7 @@ function noteCoffeeHtml(f) {
     <label class="f">가공</label>
     <div class="seg">${Object.entries(PROCESS).map(([k, v]) => `<button data-act="nf-pick" data-k="process" data-v="${k}" class="${f.process === k ? 'on' : ''}">${v.label}</button>`).join('')}</div>
     <div class="two">
-      <div><label class="f">카페·로스터리</label><input class="f" data-nf="cafe" value="${esc(f.cafe)}"></div>
+      <div><label class="f">카페·로스터리</label><input class="f" data-nf="cafe" list="cafe-names" value="${esc(f.cafe)}"><datalist id="cafe-names">${(state.cafes || []).map(c => `<option value="${esc(c.name)}">`).join('')}</datalist></div>
       <div><label class="f">가격</label><input class="f" data-nf="price" value="${esc(f.price)}" placeholder="예: 잔 8,000원 / 150g 22,500원"></div>
     </div>
     <label class="f">판매처 컵노트 <span class="muted">(쉼표로 구분)</span></label>
@@ -3132,8 +3182,9 @@ function viewNoteForm(id) {
   }
   const myBeans = state.beans.filter(b => !b.archived);
   return `
-    <h1><a href="${f.id ? '#/note/' + f.id : '#/notes'}" class="btn-ghost">‹</a><span class="grow">${f.id ? '컵노트 편집' : '컵노트 쓰기'}</span></h1>
-    ${!f.id && myBeans.length ? `<div class="card"><b>:i-coffee-bean: 집에서 내린 내 원두인가요?</b><div class="muted small">고르면 추출 설정값과 맛·향미를 한 노트에 적어요.</div>
+    <h1><a href="${f.id ? '#/note/' + f.id : '#' + (f.back || '/notes')}" class="btn-ghost">‹</a><span class="grow">${f.id ? '컵노트 편집' : '컵노트 쓰기'}</span></h1>
+    ${f.back ? `<div class="muted small" style="margin-bottom:8px">:i-map-pin: ${esc(f.cafe)}에서 마신 커피</div>` : ''}
+    ${!f.id && !f.back && myBeans.length ? `<div class="card"><b>:i-coffee-bean: 집에서 내린 내 원두인가요?</b><div class="muted small">고르면 추출 설정값과 맛·향미를 한 노트에 적어요.</div>
       <select class="f" data-act="nf-bean" style="margin-top:8px"><option value="">원두 고르기 (카페 커피면 그대로 두세요)</option>${myBeans.map(b => `<option value="${b.id}">${esc(b.name)}</option>`).join('')}</select></div>` : ''}
     <details class="card small tips"><summary><b>컵노트 쓰는 법</b></summary>
       <ol style="padding-left:18px;margin:8px 0 0">
@@ -3149,6 +3200,10 @@ function viewNoteForm(id) {
     ${aiPhotoCard('note', '원두 봉투, 카페 메뉴판·원두 소개 카드를 찍거나 골라 주세요 (최대 3장). 커피 이름·산지·로스팅·판매처 컵노트·가격을 채워요.')}
     <label class="f">커피 이름 (풀네임) *</label>
     <input class="f" data-nf="beanName" value="${esc(f.beanName)}" placeholder="예: 파나마 엘리다 카투아이 ASD 내추럴">
+    <div class="two">
+      <div><label class="f">마신 날</label><input class="f" type="date" data-nf="day" max="${localDate()}" value="${esc(f.day ?? localDate(new Date(f.at || Date.now())))}"></div>
+      <div><label class="f">별점</label><div class="stars">${[1, 2, 3, 4, 5].map(v => `<button data-act="nf-star" data-v="${v}" aria-label="${v}점" class="${f.rating >= v ? 'on' : ''}">★</button>`).join('')}</div></div>
+    </div>
     ${noteCoffeeHtml(f)}
     <h2>핫 · 아이스</h2>
     <div class="seg"><button data-act="nf-pick" data-k="serve" data-v="hot" class="${f.serve === 'hot' ? 'on' : ''}">:i-coffee: 핫</button><button data-act="nf-pick" data-k="serve" data-v="ice" class="${f.serve === 'ice' ? 'on' : ''}">:i-snowflake: 아이스</button></div>
@@ -3183,6 +3238,12 @@ function noteToggleWord(w) {
   const f = view.nf, list = f[f.field];
   f[f.field] = list.includes(w) ? list.filter(x => x !== w) : [...list, w];
 }
+// 마신 날 → 시각: 날짜를 안 바꿨으면 그대로, 오늘이면 지금, 지난 날이면 그날 낮 12시
+function noteAt(day, old) {
+  if (old && (!day || localDate(new Date(old)) === day)) return old;
+  const t = !day || day === localDate() ? NaN : new Date(day + 'T12:00').getTime();
+  return Number.isFinite(t) ? t : Date.now();
+}
 function saveNote() {
   const f = view.nf;
   if (!f.beanName.trim()) { toast('커피 이름을 입력하세요'); window.scrollTo(0, 0); return; }
@@ -3192,6 +3253,7 @@ function saveNote() {
     const i = state.notes.findIndex(x => x.id === f.id);
     state.notes[i] = { ...state.notes[i], ...data };
     const n = state.notes[i], x = brewOf(n), b = view.bn;
+    if (!x) n.at = noteAt(f.day, n.at);
     if (x && b) {
       Object.assign(x, { grindDone: b.grind, effect: b.effect.trim(), rating: b.rating || null, time: b.time || null, balance: b.balance, strength: b.strength, bloom: b.bloom });
       const flaws = b.tune ? [...b.tune.flaws] : [], causes = b.tune ? causesOf(b.tune.causes, flaws).map(c => c.k) : [];
@@ -3206,12 +3268,13 @@ function saveNote() {
       mirrorNote(x, n);
     }
   } else {
-    data.id = uid(); data.at = Date.now();
+    data.id = uid(); data.at = noteAt(f.day);
     state.notes.unshift(data);
   }
+  state.notes.sort((a, b) => (b.at || 0) - (a.at || 0));
   save(); sharedCache = null;
   view.nf = null; view.bn = null; clearInterval(noteTimerInt);
-  toast('노트를 저장했어요'); go('/note/' + data.id, true);
+  toast('노트를 저장했어요'); go(f.back || '/note/' + data.id, true);
 }
 
 // ───────── 같은 커피 노트 비교 ─────────
@@ -3350,8 +3413,29 @@ document.addEventListener('click', e => {
   if (a.startsWith('cafe-')) { cafeAct(a, d); return; }   // 커피지도 (cafes.js)
   switch (a) {
     case 'open-bean': go('/bean/' + d.id); break;
-    case 'memo-edit': storeMemo(); view.memo = { text: memoText() }; rerender(); { const t = $('#memo-ed'); t.focus({ preventScroll: true }); t.setSelectionRange(t.value.length, t.value.length); } break;
-    case 'memo-done': storeMemo(); view.memo = null; rerender(); break;
+    case 'memo-edit': {
+      storeMemo();
+      const m = d.id && memoList().find(x => x.id === d.id);
+      view.memo = m ? { id: m.id, text: m.text, tabs: [...memoTabs(m)] } : { id: '', text: '', tabs: [d.k || 'home'] };
+      rerender();
+      const t = $('#memo-ed'); if (t) { t.focus({ preventScroll: true }); t.setSelectionRange(t.value.length, t.value.length); }
+      break;
+    }
+    case 'memo-tab': {   // 글 쓰던 칸을 다시 그리지 않고 버튼만 바꿈
+      const ed = view.memo, on = !ed.tabs.includes(d.k);
+      if (!on && ed.tabs.length === 1) { toast('보일 메뉴를 하나는 골라 주세요'); break; }
+      ed.tabs = MEMO_TABS.map(([k]) => k).filter(k => k === d.k ? on : ed.tabs.includes(k));
+      const el = $(`.memo-tabs [data-k=${d.k}]`); el.classList.toggle('on', on); el.setAttribute('aria-pressed', on);
+      break;
+    }
+    case 'memo-done': {
+      const ed = view.memo;
+      storeMemo(); view.memo = null; rerender();
+      if (ed.text.trim()) toast(`${MEMO_TABS.filter(([k]) => ed.tabs.includes(k)).map(x => x[1]).join('·')} 메뉴에 보여요`);
+      break;
+    }
+    case 'memo-cancel': view.memo = null; rerender(); break;
+    case 'memo-del': if (confirm('이 메모를 지울까요?')) { view.memo.text = ''; storeMemo(); view.memo = null; rerender(); } break;
     case 'gx-pick': setGear(d.ctx, d.k, d.v); rerender(); break;
     case 'gx-last': { const r = gearRec(d.ctx); for (const [k, v] of Object.entries(lastGear())) if (!gearVal(r, k)) setGear(d.ctx, k, v); rerender(); break; }
     case 'bean-filter': view.beanFilter = d.v; rerender(); break;
@@ -3583,6 +3667,9 @@ document.addEventListener('click', e => {
     case 'imp-do': doImport(d.kind, d.owner, d.id); break;
 
     case 'open-note': go('/note/' + d.id); break;
+    case 'nflt-src': view.nflt = { ...view.nflt, src: d.v, who: '' }; rerender(); break;
+    case 'nflt-clear': view.nflt = {}; rerender(); break;
+    case 'nf-star': view.nf.rating = view.nf.rating === +d.v ? 0 : +d.v; rerender(); break;
     case 'notes-mode': view.notesMode = d.v; rerender(); break;
     case 'open-compare': go('/compare/' + d.id); break;
     case 'cf-side': view.cf.side = d.v; rerender(); break;
@@ -3640,7 +3727,7 @@ document.addEventListener('click', e => {
       try {
         const s = JSON.parse($('#restore-text').value);
         if (!Array.isArray(s.beans) || !Array.isArray(s.brews)) throw new Error();
-        state = linkNotes({ ...defaultState(), ...upgradeStandard(s), deleted: state.deleted || {} }); save(); view.restore = false; toast('복원했어요'); rerender();
+        state = linkCafes(linkNotes({ ...defaultState(), ...upgradeStandard(s), deleted: state.deleted || {} })); save(); view.restore = false; toast('복원했어요'); rerender();
       } catch (err) { toast('올바른 백업 텍스트가 아니에요'); }
       break;
     }
@@ -3675,7 +3762,7 @@ document.addEventListener('change', e => {
     else if (d.k.startsWith('clicks')) s[d.k] = r1(clicksFromDisp(parseFloat(el.value) || 0));
     else s[d.k] = parseFloat(el.value) || 0;
   }
-  else if (d.act === 'log-filter') { view.filter = el.value; rerender(); }
+  else if (d.act === 'nflt') { view.nflt = { ...view.nflt, [d.k]: el.value }; rerender(); }
   else if (d.act === 'imp-bean') { view.imp.bean = el.value; view.imp.f = {}; rerender(); }
   else if (d.act === 'share-who') { view.shareWho = el.value; rerender(); }
   else if (d.act === 'cf-bean') {
@@ -3705,6 +3792,7 @@ document.addEventListener('input', e => {
     return;
   }
   if (e.target.id === 'memo-ed' && view.memo) { view.memo.text = e.target.value; return; }
+  if (e.target.id === 'nflt-q') { view.nflt = { ...view.nflt, q: e.target.value }; $('#note-list').innerHTML = withIcons(noteListHtml()); return; }   // 쓰던 칸은 그대로 두고 목록만
   if (e.target.id === 'cafe-q') { view.cafeQ = e.target.value; return; }
   if (d.cafe && view.cafe) { view.cafe[d.cafe] = e.target.value; return; }
   if (d.gx) { setGear(d.gx, d.k, e.target.value); return; }
@@ -3746,6 +3834,6 @@ document.addEventListener('paste', e => {
   e.preventDefault(); aiRead('recipe', files);
 });
 window.addEventListener('hashchange', render);
-linkNotes(state); resetSnap();   // 예전 추출 노트·컵노트를 하나로
+linkCafes(linkNotes(state)); resetSnap();   // 예전 추출 노트·컵노트를 하나로
 render();
 runSync();

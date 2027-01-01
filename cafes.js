@@ -53,7 +53,7 @@ function viewMap() {
     <h1><span class="grow">:i-map-trifold: 제주 커피지도</span></h1>
     ${memoHtml('map')}
     <div id="map-slot" data-mode="list"></div>
-    <div class="muted small" style="margin:6px 2px">${list.length ? `핀의 숫자는 커피맛 별점이에요.${lost ? ` 위치를 안 찍은 ${lost}곳은 목록에만 나와요.` : ''}` : '+ 버튼으로 다녀온 카페를 적으면 지도에 핀이 생겨요.'}</div>
+    <div class="muted small" style="margin:6px 2px">${list.length ? `핀의 숫자는 커피맛 별점이에요. 카페 이름이 안 보이면 지도를 확대해 보세요.${lost ? ` 위치를 안 찍은 ${lost}곳은 목록에만 나와요.` : ''}` : '+ 버튼으로 다녀온 카페를 적으면 지도에 핀이 생겨요.'}</div>
     <h2>내 카페 (${list.length})</h2>
     ${list.length > 1 ? `<div class="seg" style="margin-bottom:10px"><button data-act="cafe-sort" data-v="star" class="${sort === 'star' ? 'on' : ''}">커피맛 순</button><button data-act="cafe-sort" data-v="conv" class="${sort === 'conv' ? 'on' : ''}">편의성 순</button><button data-act="cafe-sort" data-v="date" class="${sort === 'date' ? 'on' : ''}">최근 간 순</button></div>` : ''}
     ${list.map(cafeCard).join('') || '<div class="card empty">아직 적은 카페가 없어요.</div>'}
@@ -139,6 +139,9 @@ function kakaoDriver(maps, el) {
   return {
     name: 'kakao', resize: () => m.relayout(),
     onClick: f => maps.event.addListener(m, 'click', e => { closePop(); f(e.latLng.getLat(), e.latLng.getLng()); }),
+    onView: f => maps.event.addListener(m, 'idle', f),
+    px: c => m.getProjection().containerPointFromCoords(LL(c.lat, c.lng)),
+    label(c, el) { const o = new maps.CustomOverlay({ position: LL(c.lat, c.lng), content: el, xAnchor: 0.5, yAnchor: 0, zIndex: 10 }); pins.push(o); return on => o.setMap(on ? m : null); },
     save: () => [m.getCenter(), m.getLevel()], restore: v => { m.setLevel(v[1]); m.setCenter(v[0]); },
     show: (lat, lng, z) => { m.setLevel(LV[z]); m.setCenter(LL(lat, lng)); },
     jeju: () => m.setBounds(new maps.LatLngBounds(LL(...JEJU[0]), LL(...JEJU[1])), 0, 0, 0, 0),
@@ -165,6 +168,8 @@ function leafletDriver(el) {
   const pins = L.layerGroup().addTo(m);
   return {
     name: 'leaflet', resize: () => m.invalidateSize({ pan: false }), onClick: f => m.on('click', e => f(e.latlng.lat, e.latlng.lng)),
+    onView: f => m.on('zoomend', f), px: c => m.latLngToContainerPoint([c.lat, c.lng]),
+    label(c, el) { const t = L.tooltip({ permanent: true, direction: 'bottom', className: 'pin-tip', opacity: 1, offset: [0, 0] }).setLatLng([c.lat, c.lng]).setContent(el); return on => on ? pins.addLayer(t) : pins.removeLayer(t); },
     save: () => [m.getCenter(), m.getZoom()], restore: v => m.setView(v[0], v[1], { animate: false }),
     show: (lat, lng, z) => m.setView([lat, lng], LV[z], { animate: false }), jeju: () => m.fitBounds(JEJU, { animate: false }), clear: () => pins.clearLayers(),
     pin(c, { popup, drag } = {}) {
@@ -174,6 +179,23 @@ function leafletDriver(el) {
       return { move: (lat, lng) => p.setLatLng([lat, lng]) };
     },
   };
+}
+
+// 핀 아래 작은 글씨(카페 이름 ★맛). 다른 카페의 글씨나 핀과 겹치면 숨기고 핀 속 평점 숫자만 남긴다. 지도를 확대·축소할 때마다 다시 잰다
+let jlabels = [];
+function addLabel(c, taste) {
+  const el = document.createElement('div'); el.className = 'pin-label';
+  el.innerHTML = `<span>${esc(c.name)}</span>${taste ? ` <b>★${taste}</b>` : ''}`;
+  document.body.append(el); const w = el.offsetWidth, h = el.offsetHeight; el.remove();
+  jlabels.push({ c, w, h, show: jmap.label(c, el), on: false });
+}
+function placeLabels() {
+  const hit = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+  const at = jlabels.map(l => { const { x, y } = jmap.px(l.c); return { text: [x - l.w / 2, y, x + l.w / 2, y + l.h], pin: [x - 15, y - 41, x + 15, y] }; });
+  jlabels.forEach((l, i) => {
+    const on = !at.some((o, j) => j !== i && (hit(at[i].text, o.text) || hit(at[i].text, o.pin)));
+    if (on !== l.on) { l.on = on; l.show(on); }
+  });
 }
 
 let jmap = null, jmapEl = null, jpick = null, jkey = '', jlist = null, jready = false;
@@ -192,6 +214,7 @@ function mountMap() {
     jmapEl = document.createElement('div'); jmapEl.className = 'jmap'; slot.append(jmapEl);
     jmap = jready.maps ? kakaoDriver(jready.maps, jmapEl) : leafletDriver(jmapEl);
     jmap.onClick((lat, lng) => { if (jkey.startsWith('pick') && view.cafe) setSpot(lat, lng); });
+    jmap.onView(placeLabels);
   } else slot.append(jmapEl);
   jmap.resize();
   const one = mode === 'view' ? cafeById(slot.dataset.id) : mode === 'pick' ? view.cafe : null;
@@ -199,12 +222,14 @@ function mountMap() {
     jkey = key;
     if (hasSpot(one)) jmap.show(one.lat, one.lng, 'near'); else if (mode === 'list' && jlist) jmap.restore(jlist); else jmap.jeju();
   }
-  jmap.clear(); jpick = null;
+  jmap.clear(); jpick = null; jlabels.forEach(l => l.show(false)); jlabels = [];
   if (mode === 'pick') { if (hasSpot(one)) drawPick(); return; }
   for (const c of one ? [one] : state.cafes || []) if (hasSpot(c)) {
     const s = cafeStat(c);
     jmap.pin({ ...c, rating: s.taste }, one ? {} : { popup: `<b>${esc(c.name)}</b><br>${cafeStars2(c, s)}${s.notes.length ? `<br>${visitText(s)}` : ''}<br><a href="#/cafe/${esc(c.id)}">자세히 보기 ›</a>` });
+    if (!one) addLabel(c, s.taste);
   }
+  placeLabels();
 }
 function drawPick() {
   const f = view.cafe;

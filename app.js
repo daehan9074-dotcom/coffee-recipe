@@ -2,7 +2,7 @@
 // 내 커피 레시피 — 코만단테 기준 핸드드립 레시피 관리
 // 표준 레시피(로스팅별) → 원두별 맞춤 레시피 → 추출 타이머 → 맛 평가 → 자동 보정 제안
 
-const APP_VERSION = '2.16.0';
+const APP_VERSION = '2.17.0';
 const STORE_KEY = 'coffee-recipe-v1';
 const SYNC_KEY = 'coffee-recipe-sync2';  // 동기화 상태 (서버로 보내지 않음)
 const AUTH_KEY = 'coffee-recipe-auth';   // 로그인 정보 { token, loginId, nickname }

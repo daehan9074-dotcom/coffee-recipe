@@ -493,7 +493,7 @@ table.cmp tr.wrap td { white-space: normal; }
 /* 카페 방문 기록 · 컵노트 고르기 */
 .stars-t b { font-size: 1.15em; }
 .stars-2 { display: flex; flex-wrap: wrap; gap: 2px 16px; } .stars-2 > span { white-space: nowrap; } .stars-2 small { margin-right: 5px; }
-.cafe-sum .stars-2 .stars-t { font-size: 22px; } .cafe-sum .stars-2 small { display: inline; } .cafe-sum small { display: block; }
+.cafe-rate .row { justify-content: space-between; } .cafe-rate small { display: block; font-weight: 400; color: var(--muted); } .cafe-rate .stars { flex: none; white-space: nowrap; } .cafe-sum small { display: block; }
 .day-h { display: flex; align-items: baseline; gap: 8px; margin: 16px 2px 6px; font-variant-numeric: tabular-nums; }
 .nflt { display: grid; gap: 8px; margin-bottom: 12px; } .nflt .f { margin: 0; }
 .two .stars button { padding-left: 2px; padding-right: 2px; min-width: 0; }

@@ -2,7 +2,7 @@
 // 내 커피 레시피 — 코만단테 기준 핸드드립 레시피 관리
 // 표준 레시피(로스팅별) → 원두별 맞춤 레시피 → 추출 타이머 → 맛 평가 → 자동 보정 제안
 
-const APP_VERSION = '2.15.1';
+const APP_VERSION = '2.15.2';
 const STORE_KEY = 'coffee-recipe-v1';
 const SYNC_KEY = 'coffee-recipe-sync2';  // 동기화 상태 (서버로 보내지 않음)
 const AUTH_KEY = 'coffee-recipe-auth';   // 로그인 정보 { token, loginId, nickname }
@@ -3202,7 +3202,7 @@ function viewNoteForm(id) {
     <input class="f" data-nf="beanName" value="${esc(f.beanName)}" placeholder="예: 파나마 엘리다 카투아이 ASD 내추럴">
     <div class="two">
       <div><label class="f">마신 날</label><input class="f" type="date" data-nf="day" max="${localDate()}" value="${esc(f.day ?? localDate(new Date(f.at || Date.now())))}"></div>
-      <div><label class="f">${f.back ? '커피맛' : '별점'}</label><div class="stars">${[1, 2, 3, 4, 5].map(v => `<button data-act="nf-star" data-v="${v}" aria-label="${v}점" class="${f.rating >= v ? 'on' : ''}">★</button>`).join('')}</div></div>
+      <div><label class="f">별점</label><div class="stars">${[1, 2, 3, 4, 5].map(v => `<button data-act="nf-star" data-v="${v}" aria-label="${v}점" class="${f.rating >= v ? 'on' : ''}">★</button>`).join('')}</div></div>
     </div>
     ${noteCoffeeHtml(f)}
     <h2>핫 · 아이스</h2>

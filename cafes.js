@@ -11,12 +11,14 @@ const hasSpot = c => Number.isFinite(c?.lat) && Number.isFinite(c?.lng);
 const cafeNotes = c => (state.notes || []).filter(n => !isHome(n) && normName(n.cafe) && normName(n.cafe) === normName(c.name)).sort((a, b) => (b.at || 0) - (a.at || 0));
 const cafeByName = name => normName(name) ? (state.cafes || []).find(c => normName(c.name) === normName(name)) : null;
 const noteDay = n => localDate(new Date(n.at || 0));
-// 별점은 카페가 아니라 마신 잔(컵노트)마다 매기고, 카페에는 평균을 보여 준다
+// 별점은 둘: 커피맛 = 마신 잔(컵노트)마다 매긴 별점의 평균, 편의성 = 카페에 하나(c.conv: 자리·주차·분위기 등)
 function cafeStat(c) {
   const notes = cafeNotes(c), days = [...new Set(notes.map(noteDay))];
   return { notes, days, avg: starAvg(notes), last: days[0] || c.visited || '' };
 }
 const avgStars = v => v ? `<span class="stars-t" aria-label="평균 별점 ${v}점">★ <b>${v}</b></span>` : '<span class="muted small">별점 없음</span>';
+const cafeStars2 = (c, s) => `<span class="stars-2"><span><small>커피맛</small>${avgStars(s.avg)}</span><span><small>편의성</small>${avgStars(c.conv)}</span></span>`;
+const starPick = (act, v) => `<div class="stars">${[1, 2, 3, 4, 5].map(n => `<button data-act="${act}" data-v="${n}" aria-label="${n}점" class="${v >= n ? 'on' : ''}">★</button>`).join('')}</div>`;
 const visitText = s => s.notes.length ? `${s.days.length}번 방문 · ${s.notes.length}잔` : '';
 // 2.13 까지는 카페에 별점·마신 커피·컵노트를 하나씩만 적었다 → 첫 컵노트로 옮긴다. 여러 번 돌려도, 다른 기기에서 돌려도 같은 노트 하나가 된다.
 function linkCafes(s) {
@@ -40,22 +42,23 @@ function takeNoteSeed() { const s = noteSeed; noteSeed = null; return s || {}; }
 
 function viewMap() {
   const sort = view.cafeSort || 'star';
-  const list = (state.cafes || []).map(c => ({ c, s: cafeStat(c) })).sort((a, b) => (sort === 'star' ? b.s.avg - a.s.avg : 0) || b.s.last.localeCompare(a.s.last) || (b.c.created || 0) - (a.c.created || 0));
+  const list = (state.cafes || []).map(c => ({ c, s: cafeStat(c) })).sort((a, b) => (sort === 'star' ? b.s.avg - a.s.avg : sort === 'conv' ? (b.c.conv || 0) - (a.c.conv || 0) : 0) || b.s.last.localeCompare(a.s.last) || (b.c.created || 0) - (a.c.created || 0));
   const lost = list.filter(x => !hasSpot(x.c)).length;
   return `
     <h1><span class="grow">:i-map-trifold: 제주 커피지도</span></h1>
     ${memoHtml('map')}
     <div id="map-slot" data-mode="list"></div>
-    <div class="muted small" style="margin:6px 2px">${list.length ? `핀의 숫자는 마신 커피들의 평균 별점이에요.${lost ? ` 위치를 안 찍은 ${lost}곳은 목록에만 나와요.` : ''}` : '+ 버튼으로 다녀온 카페를 적으면 지도에 핀이 생겨요.'}</div>
+    <div class="muted small" style="margin:6px 2px">${list.length ? `핀의 숫자는 커피맛 평균 별점이에요.${lost ? ` 위치를 안 찍은 ${lost}곳은 목록에만 나와요.` : ''}` : '+ 버튼으로 다녀온 카페를 적으면 지도에 핀이 생겨요.'}</div>
     <h2>내 카페 (${list.length})</h2>
-    ${list.length > 1 ? `<div class="seg" style="margin-bottom:10px"><button data-act="cafe-sort" data-v="star" class="${sort === 'star' ? 'on' : ''}">별점 높은 순</button><button data-act="cafe-sort" data-v="date" class="${sort === 'date' ? 'on' : ''}">최근 간 순</button></div>` : ''}
+    ${list.length > 1 ? `<div class="seg" style="margin-bottom:10px"><button data-act="cafe-sort" data-v="star" class="${sort === 'star' ? 'on' : ''}">커피맛 순</button><button data-act="cafe-sort" data-v="conv" class="${sort === 'conv' ? 'on' : ''}">편의성 순</button><button data-act="cafe-sort" data-v="date" class="${sort === 'date' ? 'on' : ''}">최근 간 순</button></div>` : ''}
     ${list.map(cafeCard).join('') || '<div class="card empty">아직 적은 카페가 없어요.</div>'}
     <a class="btn fab" href="#/cafe/new" aria-label="카페 추가" style="display:flex;align-items:center;justify-content:center">+</a>`;
 }
 function cafeCard({ c, s }) {
   const words = [...new Set(s.notes.flatMap(noteTasted))], menus = [...new Set(s.notes.map(n => n.beanName).filter(Boolean))];
   return `<div class="card tap" data-act="cafe-open" data-id="${esc(c.id)}">
-    <div class="row"><div class="grow title">${esc(c.name)}</div>${avgStars(s.avg)}</div>
+    <div class="row"><div class="grow title">${esc(c.name)}</div></div>
+    ${cafeStars2(c, s)}
     <div class="muted small">${esc([visitText(s), s.last && `최근 ${s.last}`, c.addr].filter(Boolean).join(' · '))}</div>
     ${menus.length ? `<div class="summary">:i-coffee: ${esc(menus.slice(0, 3).join(', '))}${menus.length > 3 ? ` 외 ${menus.length - 3}` : ''}</div>` : ''}
     ${words.length ? `<div class="chips">${words.slice(0, 6).map(w => wordChip(w)).join('')}</div>` : ''}
@@ -69,7 +72,7 @@ function viewCafe(id) {
   const st = cafeStat(c), part = (label, v, cls = '') => v ? `<div class="sub-h ${cls}">${label}</div><div class="method-t">${esc(v)}</div>` : '';
   return `
     <h1><a href="#/map" class="btn-ghost" aria-label="지도로">‹</a><span class="grow">${esc(c.name)}</span><a class="btn btn-sm" href="#/cafe/${esc(c.id)}/edit">편집</a></h1>
-    <div class="row cafe-sum">${avgStars(st.avg)}<span class="grow">${st.notes.length ? `<b>${visitText(st)}</b>` : ''}<small class="muted">${esc([st.last && `최근 ${st.last}`, c.addr].filter(Boolean).join(' · '))}</small></span></div>
+    <div class="cafe-sum">${cafeStars2(c, st)}${c.conv ? '' : `<a class="small" href="#/cafe/${esc(c.id)}/edit">편의성 별점 매기기 ›</a>`}<span>${st.notes.length ? `<b>${visitText(st)}</b>` : ''}<small class="muted">${esc([st.last && `최근 ${st.last}`, c.addr].filter(Boolean).join(' · '))}</small></span></div>
     ${hasSpot(c) ? `<div id="map-slot" class="small-map" data-mode="view" data-id="${esc(c.id)}"></div>` : `<div class="hint">위치를 아직 안 찍었어요. <a href="#/cafe/${esc(c.id)}/edit">지도에 표시하기 ›</a></div>`}
     <a class="btn btn-block btn-sm" target="_blank" rel="noopener noreferrer" href="https://map.naver.com/p/search/${encodeURIComponent(`제주 ${c.name}`)}">:i-map-pin: 네이버 지도에서 찾기</a>
     ${c.good || c.bad ? `<div class="card" style="margin-top:10px">${part('좋은 점', c.good, 'c-good')}${part('아쉬운 점', c.bad, 'c-bad')}</div>` : ''}
@@ -81,8 +84,8 @@ function viewCafe(id) {
 function viewCafeForm(id) {
   const c = id === 'new' ? null : cafeById(id);
   if (id !== 'new' && !c) return `<div class="empty">카페를 찾을 수 없어요.</div>`;
-  if (!view.cafe) view.cafe = { id: null, name: '', addr: '', lat: null, lng: null, rating: 0, good: '', bad: '', menu: '', cup: '', visited: localDate(), ...structuredClone(c || {}), words: [] };
-  const f = view.cafe, text = (k, label, ph, rows) => `<label class="f">${label}</label>${rows ? `<textarea class="f" data-cafe="${k}" rows="${rows}" placeholder="${ph}">${esc(f[k])}</textarea>` : `<input class="f" data-cafe="${k}" value="${esc(f[k])}" placeholder="${ph}">`}`;
+  if (!view.cafe) view.cafe = { id: null, name: '', addr: '', lat: null, lng: null, conv: 0, good: '', bad: '', ...structuredClone(c || {}) };
+  const f = view.cafe, notes = cafeNotes({ name: c ? c.name : f.name }), text = (k, label, ph, rows) => `<label class="f">${label}</label>${rows ? `<textarea class="f" data-cafe="${k}" rows="${rows}" placeholder="${ph}">${esc(f[k])}</textarea>` : `<input class="f" data-cafe="${k}" value="${esc(f[k])}" placeholder="${ph}">`}`;
   return `
     <h1><a href="${c ? `#/cafe/${esc(c.id)}` : '#/map'}" class="btn-ghost" aria-label="뒤로">‹</a><span class="grow">${c ? '카페 편집' : '카페 추가'}</span></h1>
     <label class="f">위치 찾기 <span class="muted">(카페 이름·동네·도로 이름)</span></label>
@@ -93,18 +96,13 @@ function viewCafeForm(id) {
 
     ${text('name', '카페 이름 *', '예: 풍림다방')}
     ${text('addr', '주소·동네', '예: 구좌읍 송당리')}
+    <label class="f">편의성 <span class="muted">(자리·주차·분위기 등)</span></label>
+    ${starPick('cafe-conv', f.conv)}
     ${text('good', '좋은 점', '예: 산미가 깔끔하고 창가 자리가 조용함', 2)}
     ${text('bad', '아쉬운 점', '예: 주차가 어렵고 라테는 평범함', 2)}
-    ${c ? '' : `<h2>마신 커피 <span class="muted small">(첫 컵노트로 저장돼요 · 더 마셨으면 저장한 뒤 한 잔씩 추가)</span></h2>
-    <label class="f">간 날짜</label><input class="f" type="date" data-cafe="visited" value="${esc(f.visited)}">
-    <label class="f">별점</label>
-    <div class="stars">${[1, 2, 3, 4, 5].map(n => `<button data-act="cafe-rate" data-v="${n}" aria-label="${n}점" class="${f.rating >= n ? 'on' : ''}">★</button>`).join('')}</div>
-    ${text('menu', '마신 커피', '예: 에티오피아 예가체프 핸드드립 7,000원')}
-    <label class="f">컵노트 <span class="muted">(느낀 향미를 눌러요)</span></label>
-    <div class="card picked">${f.words.length ? f.words.map(w => wordChip(w, ` data-act="cafe-word" data-w="${esc(w)}" role="button"`)).join('') + '<span class="muted small">(누르면 빠져요)</span>' : '<span class="muted small">아직 고른 향미가 없어요</span>'}</div>
-    <details class="words-pick" ${view.cafeWords ? 'open' : ''}><summary>향미 고르기</summary>${paletteHtml(new Set(f.words), 'cafe-word')}</details>
-    <textarea class="f" data-cafe="cup" rows="2" placeholder="예: 첫 모금은 자몽, 식으면 꿀처럼 달다" aria-label="컵노트 글">${esc(f.cup)}</textarea>
-`}
+    <h2>컵노트 <span class="muted small">${notes.length ? `(${notes.length}잔)` : ''}</span></h2>
+    ${notes.length ? `<div class="spots" style="margin-bottom:10px">${notes.map(n => `<button data-act="cafe-to-note" data-id="${esc(n.id)}"><span class="row"><b class="grow">${esc(n.beanName || '이름 없는 커피')}</b>${n.rating ? cafeStars(n.rating) : ''}</span><small>${noteDay(n)}</small></button>`).join('')}</div>` : '<div class="muted small" style="margin-bottom:10px">아직 이 카페에서 쓴 컵노트가 없어요. 커피맛 별점과 향미는 컵노트에 적어요.</div>'}
+    <button class="btn-block" data-act="cafe-to-note">:i-notebook: 저장하고 컵노트 쓰기</button>
     <div class="btns"><button class="btn-primary" data-act="cafe-save">저장</button></div>`;
 }
 const spotText = f => hasSpot(f) ? '✓ 위치를 찍었어요. 지도를 누르거나 핀을 끌면 바뀌어요.' : '지도를 누르면 그 자리에 핀을 찍어요.';
@@ -200,12 +198,12 @@ function mountMap() {
   if (mode === 'pick') { if (hasSpot(one)) drawPick(); return; }
   for (const c of one ? [one] : state.cafes || []) if (hasSpot(c)) {
     const s = cafeStat(c);
-    jmap.pin({ ...c, rating: s.avg }, one ? {} : { popup: `<b>${esc(c.name)}</b><br>${avgStars(s.avg)}${s.notes.length ? `<br>${visitText(s)}` : ''}<br><a href="#/cafe/${esc(c.id)}">자세히 보기 ›</a>` });
+    jmap.pin({ ...c, rating: s.avg }, one ? {} : { popup: `<b>${esc(c.name)}</b><br>${cafeStars2(c, s)}${s.notes.length ? `<br>${visitText(s)}` : ''}<br><a href="#/cafe/${esc(c.id)}">자세히 보기 ›</a>` });
   }
 }
 function drawPick() {
   const f = view.cafe;
-  if (jpick) jpick.move(f.lat, f.lng); else jpick = jmap.pin({ ...f, rating: f.id ? cafeStat(f).avg : f.rating }, { drag: (lat, lng) => setSpot(lat, lng) });
+  if (jpick) jpick.move(f.lat, f.lng); else jpick = jmap.pin({ ...f, rating: f.id ? cafeStat(f).avg : 0 }, { drag: (lat, lng) => setSpot(lat, lng) });
 }
 function setSpot(lat, lng, zoom) {
   const f = view.cafe;
@@ -250,12 +248,13 @@ function useHere() {
   navigator.geolocation.getCurrentPosition(p => { if (view === v && v.cafe) setSpot(p.coords.latitude, p.coords.longitude, 'near'); },
     () => toast('현재 위치를 가져오지 못했어요. 위치 권한을 확인하거나 지도를 눌러 찍어 주세요'), { enableHighAccuracy: true, timeout: 12000 });
 }
-function saveCafe() {
+// noteId: 저장한 뒤 이어서 열 컵노트 ('' 이면 새로 쓰기). 카페에 적던 내용을 잃지 않게 늘 저장하고 옮긴다
+function saveCafe(noteId) {
   const f = view.cafe, name = f.name.trim();
   if (!name) { toast('카페 이름을 입력하세요'); document.querySelector('[data-cafe=name]')?.focus(); return; }
   const same = cafeByName(name);
   if (same && same.id !== f.id) { toast(`'${same.name}'은(는) 이미 지도에 있어요. 그 카페를 열어 기록을 추가하세요`); return; }
-  const t = k => String(f[k] || '').trim(), data = { name, addr: t('addr'), lat: f.lat, lng: f.lng, good: t('good'), bad: t('bad') };
+  const t = k => String(f[k] || '').trim(), data = { name, addr: t('addr'), lat: f.lat, lng: f.lng, conv: f.conv || 0, good: t('good'), bad: t('bad') };
   state.cafes = state.cafes || [];
   const old = f.id && cafeById(f.id);
   if (old) {
@@ -263,13 +262,11 @@ function saveCafe() {
     Object.assign(old, data); data.id = old.id;
   } else {
     data.id = uid(); data.created = Date.now(); state.cafes.unshift(data);
-    if (f.rating || t('menu') || t('cup') || f.words.length) {
-      const n = { ...newNoteDraft(null), id: uid(), at: noteAt(f.visited), beanName: t('menu') || '카페 커피', cafe: name, mine: [...f.words], memo: t('cup'), rating: f.rating, serve: 'hot' };
-      delete n.field; state.notes = [n, ...(state.notes || [])].sort((a, b) => (b.at || 0) - (a.at || 0));
-    } else data.visited = f.visited;
   }
   save(); view.cafe = null; toast('카페를 저장했어요'); go('/cafe/' + data.id, true);
+  if (noteId) go('/note/' + noteId); else if (noteId === '') writeCafeNote(data);
 }
+function writeCafeNote(c) { noteSeed = { cafe: c.name, back: '/cafe/' + c.id }; go('/note/new'); }
 
 // 카페 화면의 버튼 (app.js 클릭 처리에서 불림)
 function cafeAct(a, d) {
@@ -285,10 +282,10 @@ function cafeAct(a, d) {
       view.cafeHits = null; setSpot(h.lat, h.lng, h.shop ? 'near' : 'mid'); rerender(); break;
     }
     case 'cafe-here': useHere(); break;
-    case 'cafe-rate': f.rating = f.rating === +d.v ? 0 : +d.v; rerender(); break;
-    case 'cafe-word': f.words = f.words.includes(d.w) ? f.words.filter(w => w !== d.w) : [...f.words, d.w]; rerender(); break;
+    case 'cafe-conv': f.conv = f.conv === +d.v ? 0 : +d.v; rerender(); break;
     case 'cafe-save': saveCafe(); break;
-    case 'cafe-note': noteSeed = { cafe: cafeById(d.id).name, back: '/cafe/' + d.id }; go('/note/new'); break;
+    case 'cafe-note': writeCafeNote(cafeById(d.id)); break;
+    case 'cafe-to-note': saveCafe(d.id || ''); break;
     case 'cafe-del':
       if (!confirm('이 카페를 지도에서 삭제할까요? (컵노트 탭에 쓴 노트는 남아요)')) return;
       state.cafes = state.cafes.filter(c => c.id !== d.id); save(); go('/map', true); break;

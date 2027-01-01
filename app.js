@@ -2,7 +2,7 @@
 // 내 커피 레시피 — 코만단테 기준 핸드드립 레시피 관리
 // 표준 레시피(로스팅별) → 원두별 맞춤 레시피 → 추출 타이머 → 맛 평가 → 자동 보정 제안
 
-const APP_VERSION = '2.14.0';
+const APP_VERSION = '2.15.1';
 const STORE_KEY = 'coffee-recipe-v1';
 const SYNC_KEY = 'coffee-recipe-sync2';  // 동기화 상태 (서버로 보내지 않음)
 const AUTH_KEY = 'coffee-recipe-auth';   // 로그인 정보 { token, loginId, nickname }
@@ -3202,7 +3202,7 @@ function viewNoteForm(id) {
     <input class="f" data-nf="beanName" value="${esc(f.beanName)}" placeholder="예: 파나마 엘리다 카투아이 ASD 내추럴">
     <div class="two">
       <div><label class="f">마신 날</label><input class="f" type="date" data-nf="day" max="${localDate()}" value="${esc(f.day ?? localDate(new Date(f.at || Date.now())))}"></div>
-      <div><label class="f">별점</label><div class="stars">${[1, 2, 3, 4, 5].map(v => `<button data-act="nf-star" data-v="${v}" aria-label="${v}점" class="${f.rating >= v ? 'on' : ''}">★</button>`).join('')}</div></div>
+      <div><label class="f">${f.back ? '커피맛' : '별점'}</label><div class="stars">${[1, 2, 3, 4, 5].map(v => `<button data-act="nf-star" data-v="${v}" aria-label="${v}점" class="${f.rating >= v ? 'on' : ''}">★</button>`).join('')}</div></div>
     </div>
     ${noteCoffeeHtml(f)}
     <h2>핫 · 아이스</h2>
@@ -3558,7 +3558,10 @@ document.addEventListener('click', e => {
       if (!sameRecipe(base, session.base)) { session.base = { ...base }; session.recipe = { ...base }; }
       session.serve = d.v; rerender(); break;
     }
-    case 'bean-archive': { const b = beanById(d.id); b.archived = !b.archived; save(); toast(b.archived ? `'${b.name}' 다 마심으로 옮겼어요` : `'${b.name}' 마시는 중으로 옮겼어요`);
+    case 'bean-archive': { const b = beanById(d.id);
+      // 잘못 눌러 목록에서 사라지지 않게, 다 마심으로 옮길 때만 확인 (되돌릴 때는 바로)
+      if (!b.archived && !confirm(`'${b.name}' 원두를 다 마셨나요?\n\n확인을 누르면 '다 마심' 목록으로 옮겨요.`)) return;
+      b.archived = !b.archived; save(); toast(b.archived ? `'${b.name}' 다 마심으로 옮겼어요` : `'${b.name}' 마시는 중으로 옮겼어요`);
       // 스위치가 움직이는 것을 보여 준 뒤 목록을 옮김
       document.querySelectorAll('.sw[data-act=bean-archive]').forEach(el => { if (el.dataset.id === d.id) { el.classList.toggle('on', b.archived); el.setAttribute('aria-checked', b.archived); } });
       const at = location.hash; setTimeout(() => { if (location.hash === at) rerender(); }, 450); break; }
@@ -3811,7 +3814,6 @@ document.addEventListener('toggle', e => {
   if (e.target.id === 'brew-ed') view.edOpen = e.target.open;
   if (e.target.classList?.contains('tune-ed')) { const t = activeTune(); if (t) t.edOpen = e.target.open; }
   if (e.target.classList?.contains('gear-more') && !!view.gearOpen !== e.target.open) { view.gearOpen = e.target.open; rerender(); }
-  if (e.target.classList?.contains('words-pick')) view.cafeWords = e.target.open;
   if (e.target.classList?.contains('cup-more')) view.cupOpen = e.target.open;
   if (e.target.classList?.contains('info-more')) view.infoOpen = e.target.open;
 }, true);
